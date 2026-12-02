@@ -1,6 +1,6 @@
 # Autonomous Racing Challenge: Visual Follow Line
 **Course ID / Project:** SJK001-7  
-**Controller Source Code:** [`code_Controllers`](../code_Controllers/)
+**Controller Source Code:** [`code_Controllers`](./code_Controllers/)
 
 ## Prerequisites and Setup
 
