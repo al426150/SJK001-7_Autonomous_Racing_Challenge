@@ -67,6 +67,6 @@ For this project, two different communication architectures are implemented and 
 
 * [**HAL-Based Implementation**](./hal_implementation.md)**:** Solution built on top of JdeRobot's Hardware Abstraction Layer (`HAL` and `WebGUI` APIs), detailing the kinematic spiral equations, coordinate conversion math, and vision pipeline.
 
-* [**ROS 2-Direct Implementation**](./ros2_implementation.md)**:** Solution communicating directly with the Aerostack2 simulation stack via native ROS 2 topics, services, and `rclpy` execution loops.
+* [**ROS 2-Direct Implementation**](./Ro2_implementation.md)**:** Solution communicating directly with the Aerostack2 simulation stack via native ROS 2 topics, services, and `rclpy` execution loops.
 
 The code done for this project, it can be found in [assets](./assets).
