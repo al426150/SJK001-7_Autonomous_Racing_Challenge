@@ -1,6 +1,7 @@
 # Autonomous Drone Challenge: Rescue People
 
 **Course ID / Project:** SJK001-7
+
 **Drone Source Code:** [code_Drone](./code_Drone/).
 
 ## Prerequisites and Setup
