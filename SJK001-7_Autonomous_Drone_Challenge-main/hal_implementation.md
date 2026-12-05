@@ -169,7 +169,7 @@ This eliminates duplicate counts while distinguishing all 6 survivors.
 
 ### Visual & Video Demonstrations
 
-![HAL-Based Implementation (v2 Slow) Successful Execution](./Images/example_HAL_version.png)
+![HAL-Based Implementation (v2 Slow) Successful Execution](./assets/example_HAL_version.png)
 
 *Figure 1: Successful mission completion in the `v2` (`HAL_implementation_slow_speed.py`) execution (`FINISHED | Found: 6/6`), showing the quadrotor safely landed back on the safety boat deck and the final rescue report printed in the console.*
 

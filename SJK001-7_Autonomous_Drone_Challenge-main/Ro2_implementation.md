@@ -104,7 +104,7 @@ Both versions locate **6/6 unique survivors** with consistent GPS/ENU coordinate
 
 In `v1`, the drone locates all 6 survivors in 5 min 12 s of simulated time (14 min 44 s real time at 31.85% RTF), touching down in the water just next to the safety boat:
 
-![ROS 2 v1 Execution](./Images/Ro2_v1.png)
+![ROS 2 v1 Execution](./assets/Ro2_v1.png)
 
 *Figure 1: Mission completion using `Ro2_implementation.py` (`v1`), locating all 6/6 survivors in 05:12.28 of simulated time (`31.85%` RTF) with a slight lateral offset on touchdown.*
 
@@ -114,6 +114,6 @@ In `v2`, the improved localization and quaternion-aligned `ALIGN_BOAT` handoff c
 
 - **Full Execution Video (Best Time - ROS 2 `v2`):** [Watch Mission Recording on Google Drive](https://drive.google.com/file/d/14fDceg9GdwtGD1c1nAIPiJrwfNy9VBzK/view?usp=sharing)
 
-![ROS 2 v2 Execution](./Images/Ro2_v2.png)
+![ROS 2 v2 Execution](./assets/Ro2_v2.png)
 
 *Figure 2: Mission completion using `Ro2_implementation_v2.py` (`v2`), locating all 6/6 survivors in 02:35.44 of simulated time (`31.31%` RTF) and landing centered on the safety boat's green deck.*

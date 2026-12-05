@@ -37,7 +37,7 @@ docker run --rm -it --device /dev/dri \
 
 The goal of this practice is to implement the autonomous navigation and perception logic that allows a quadrotor to search for, recognize the faces of, and save the locations of lost survivors at sea in order to enable a subsequent rescue maneuver.
 
-![Virtual Simulation Environment](./Images/environment.png)
+![Virtual Simulation Environment](./assets/environment.png)
 
 *Figure 1: Virtual simulation environment in JdeRobot Robotics Academy showing the dual WebGUI camera panels (top) and the Gazebo Sim marine scenario with the floating survivors (bottom).*
 
@@ -69,4 +69,4 @@ For this project, two different communication architectures are implemented and 
 
 * [**ROS 2-Direct Implementation**](./Ro2_implementation.md)**:** Solution communicating directly with the Aerostack2 simulation stack via native ROS 2 topics, services, and `rclpy` execution loops.
 
-The code done for this project, it can be found in [assets](./assets).
+The code done for this project, it can be found in [code_Drone](./code_Drone/).
