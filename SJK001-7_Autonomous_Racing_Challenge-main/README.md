@@ -2,28 +2,43 @@
 **Course ID / Project:** SJK001-7  
 **Controller Source Code:** [`code_Controllers`](./code_Controllers/)
 
+## Quick Navigation & Results Progression
+
+- [Prerequisites and Setup](#prerequisites-and-setup)
+- [Development Process & Vision Pipeline](#development-process--vision-pipeline)
+- [1. Proportional (P) Controller](#1-proportional-p-controller)
+- [2. Proportional-Derivative (PD) Controller](#2-proportional-derivative-pd-controller)
+- [3. Proportional-Integral-Derivative (PID) Controller](#3-proportional-integral-derivative-pid-controller)
+- [4. Video Demonstrations](#4-video-demonstrations)
+
+| Stage | Source File | Best Recorded Lap | Key Process Milestone |
+| :--- | :--- | :---: | :--- |
+| **P (CPU)** | [`code_P_Controller.py`](./code_Controllers/code_P_Controller/code_P_Controller.py) | `125.78 s` | Baseline line tracking up to `5.7 m/s`; fails at `6.0 m/s` due to zig-zag and corner overshoot. |
+| **PD (CPU)** | [`code_PD_Controller.py`](./code_Controllers/code_PD_Controller/code_PD_Controller.py) | `92 s` | Added derivative damping, dynamic speed (`5.5–11.0 m/s`), `speed_factor` steering scaling, and line-loss fallback. |
+| **PID (CPU)** | [`code_PID__Controller.py`](./code_Controllers/code_PID__Controller/code_PID__Controller.py) | `80.91 s` (`86 s` benchmark avg) | Added bounded integral term (`Ki = 0.00001`), pushing CPU speed to `5.5–12.0 m/s`. |
+| **PID (GPU Lab)** | [`code_PID__Controller.py`](./code_Controllers/code_PID__Controller/code_PID__Controller.py) | **`48.58 s`** | Higher RTF and frame rate enabled `8.0–17.0 m/s` dynamic speed (94% reduction from the initial `816 s` run). |
+
+---
+
 ## Prerequisites and Setup
 
-Before executing the solution, several setup steps were required to configure the development environment:
-
-1. **Unibotics Account:** Created an account on [Unibotics](https://unibotics.org), the platform hosting the virtual robotics simulation environment.
-2. **Browser Permissions:** Following the course instructions, configured Google Chrome to **allow insecure content** for `unibotics.org`. This permission is required for the web interface to display the Docker container's console and the simulation viewer.
+1. **Unibotics Account:** Created an account on [Unibotics](https://unibotics.org) to run the JdeRobot Robotics Academy simulation environment.
+2. **Browser Permissions:** Configured Google Chrome to **allow insecure content** for `unibotics.org` so the web interface could display the Docker container console and simulation viewer.
 
 ### Running the Docker Backend
 
-On my personal computer, the simulation environment was deployed locally using the standard CPU-only Docker container. Later, the final code was also tested on the laboratory computers using GPU acceleration to evaluate maximum performance at higher frame rates and simulation Real-Time Factors (RTF).
+Development and initial benchmarking were carried out on a personal computer using the CPU-only Docker container. Later, the final controller was also tested on laboratory computers with GPU acceleration to measure performance at higher frame rates and Real-Time Factors (RTF).
 
-Pull the latest robotics backend image:
 ```bash
 docker pull jderobot/robotics-backend:latest
 ```
 
-Launch the container and expose the necessary ports for the web GUI and simulation communication:
+CPU-only backend:
 ```bash
 docker run --rm -it -p 6080-6090:6080-6090 -p 7163:7163 jderobot/robotics-backend:latest
 ```
 
-With graphic acceleration:
+With hardware graphic acceleration:
 ```bash
 docker run --rm -it --device /dev/dri \
   -p 6080-6090:6080-6090 -p 7163:7163 jderobot/robotics-backend:latest
@@ -31,203 +46,141 @@ docker run --rm -it --device /dev/dri \
 
 ---
 
-## Solution Overview
+## Development Process & Vision Pipeline
 
-### Algorithm & Image Processing
-The vehicle follows the circuit line using standard computer vision techniques provided by OpenCV:
-1. **Frame Acquisition:** Captures the camera stream using `HAL.getImage()`.
-2. **Color Filtering (HSV Space):** Converts the image from BGR to HSV and isolates the red track line using `cv2.inRange(hsv, (0, 125, 125), (30, 255, 255))`.
-3. **Centroid Detection:** Computes the geometric image moments (`cv2.moments`) over the binary mask to extract the horizontal center of mass (`cX`).
+The solution was built incrementally—starting from a basic line-tracking script and iterating on real simulation failures (oscillations, sharp-turn derailments, and CPU frame-rate latency) across **P**, **PD**, and **PID** controllers.
 
-> **Note on Simulation Timing & RTF:** All lap times reported in the tables below were measured using the live real-time stopwatch displayed during simulation execution. Because CPU-only runs operated at an approximate **Real-Time Factor (RTF) of ~30%**, wall-clock lap times ran roughly 3× slower than simulated time, and lower frame rates introduced latency between camera captures and steering commands. Enabling GPU acceleration increased both the RTF and camera sampling rate, directly enabling higher safe top speeds and significantly faster real-time laps.
+### Shared Vision Pipeline
+
+All three controllers share the same OpenCV perception pipeline inside the main `while True` loop:
+
+1. **Frame Capture:** Reads the camera image with `HAL.getImage()`.
+2. **Red-Line Segmentation (HSV):** Converts the frame from BGR to HSV and filters the red track line via `cv2.inRange(hsv, (0, 125, 125), (30, 255, 255))`. During tuning, `WebGUI.showImage(red_mask)` was toggled on to visually verify the binary mask before switching back to the RGB stream.
+3. **Centroid Calculation:** Computes geometric moments directly over the full binary mask (`cv2.moments(red_mask)`) to obtain the horizontal center of mass `cX` (and `cY`), printing both coordinates each iteration for debugging. If the line leaves the frame (`M["m00"] == 0`), `cX` and `cY` fall back to `0`.
+4. **Error Signal:** Steering error is computed against the horizontal center of the 640 px camera image: `err = 320 - cX`.
+
+> **Note on Simulation Timing & RTF:** All lap times below were measured with the live stopwatch in the simulator. On CPU (~30% RTF on average, with run-to-run RTF fluctuations), wall-clock lap times run roughly 3× slower than simulated time and lower camera frame rates add control latency. Moving to GPU acceleration in the lab increased both RTF and sampling rate, enabling much higher safe speeds.
 
 ---
 
-## 1. Proportional (P) Controller (Baseline)
+## 1. Proportional (P) Controller
 
-The initial version of the implementation is based on the reference code provided in the virtual classroom. A **Proportional (P) Controller** is the most straightforward approach to tackle the line-following task:
+**Code:** [`code_P_Controller.py`](./code_Controllers/code_P_Controller/code_P_Controller.py)
 
-### Control Law & Operating Principle
+### Process Followed
 
-- **Error Formulation:** Computed as the difference between the **Set Point** (the horizontal center of the 640 px camera frame, `x = 320 px`) and the **Current Output** (the detected horizontal centroid `cX`):
+1. **Baseline Validation (`1.0 m/s`):** Starting from the virtual classroom reference code, I first validated the HSV red mask and centroid calculation at a constant `setV = 1.0 m/s` with `setW = 0.010 * err`. The car completed the circuit reliably in `816 s`, confirming that line detection worked end to end.
+2. **Increasing Speed and Tuning `Kp` (`2.0–4.0 m/s`):** I progressively raised linear speed to `2.0 m/s` (cutting time to `329 s`, then `321 s` after raising `Kp` to `0.015`) and then `4.0 m/s` (`172 s`). However, pushing `Kp` further to `0.020` at `4.0 m/s` actually slowed the lap down to `175 s` because aggressive corrections caused noticeable side-to-side zig-zagging on straight sections.
+3. **Finding the P-Controller Ceiling (`5.7 m/s` vs `6.0 m/s`):** Keeping `Kp = 0.015`, I pushed constant speed up to `5.7 m/s`, reaching the best P lap time of **`125.78 s`** (reproduced on both personal and lab computers). Trying `6.0 m/s` (`Kp = 0.020`) failed: without derivative damping and with CPU camera delay, the car overshot sharp turns and lost sight of the red line.
 
-$$
-e(t) = 320 - c_X
-$$
+![P Controller Baseline Simulation](assets/p_controller_simulation.png)
+*Figure 1: Initial Proportional controller validation showing the RGB camera view, Gazebo simulation, and live `(cX, cY)` console telemetry.*
 
-- **Actuation:**
-  - **Linear velocity (`v`):** Constant value (starting at `v = 1.0 m/s` in the baseline).
-  - **Angular velocity (`ω`):** Proportional to the error:
+![P Controller Binary Mask and Oscillations](assets/p_controller_simulation_zigZag.png)
+*Figure 2: Mid-development run (`setV = 2.0 m/s`, `Kp = 0.015`) displaying the binary HSV `red_mask` in WebGUI to verify segmentation while tuning steering gain.*
 
-$$
-\omega = K_p \cdot e(t)
-$$
+![P Controller Best Configuration Result](assets/p_controller_best_result.jpg)
+*Figure 3: Final Proportional configuration (`setV = 5.7 m/s`, `Kp = 0.015`) completing the circuit (`130.61 s` in this run; `125.78 s` best recorded lap, with minor run-to-run variation from CPU RTF).*
 
-- **Tuning:** The proportional gain `Kp` is tuned empirically to strike a balance between aggressive steering (which triggers unstable oscillations) and sluggish responses (which lead to understeering in sharp turns).
+### Experimental Results: P Controller (CPU, ~30% RTF)
 
-### Performance & Evaluation
-- **Strengths:**
-  - **Robust Detection:** The HSV segmentation and image moment calculation consistently detect and trace the red line across the entire circuit.
-  - **Reliable Tracking at Low Speeds:** The vehicle successfully completes full laps of the circuit without derailing.
-- **Limitations:**
-  - **Speed Limit in Sharp Turns:** While the linear speed can be increased up to 5.7 m/s on this track, pushing it higher (e.g., 6.0 m/s) causes the car to overshoot sharp corners and lose the line because it lacks derivative damping.
-
-![P Controller Line Following](assets/p_controller_simulation.png)
-*Figure 1: Vehicle tracking the red line using the baseline Proportional controller.*
-
-### Experimental Results: P Controller (CPU Version, ~30% RTF)
-
-| `setV` (m/s) | `setW` (rad/s) | Lap Time | Result / Notes |
+| `setV` (m/s) | `setW` (rad/s) | Lap Time | Observed Behavior |
 | :---: | :---: | :---: | :--- |
-| 1.0 | `0.010 * e(t)` | 816 s | Completed lap. Very stable, but slow speed. |
-| 2.0 | `0.010 * e(t)` | 329 s | Base speed increase without modifying angular gain. Completes the circuit faster. |
-| 2.0 | `0.015 * e(t)` | 321 s | `Kp` adjustment to improve cornering at higher linear velocity. |
-| 4.0 | `0.015 * e(t)` | 172 s | Moderate speed with noticeable straight-line oscillation. |
-| 4.0 | `0.020 * e(t)` | 175 s | Increased responsiveness in sharp turns, but slower overall time due to higher oscillation. |
-| 5.7 | `0.015 * e(t)` | **125.78 s** | **Best P-Controller lap time** (reproduced consistently on both personal and laboratory computers). |
-| 6.0 | `0.020 * e(t)` | No time | Failed to complete the lap when attempting to increase `setV` to 6.0 m/s. |
+| 1.0 | `0.010 * err` | 816 s | Completed lap. Very stable, but slow. |
+| 2.0 | `0.010 * err` | 329 s | Faster lap without changing steering gain. |
+| 2.0 | `0.015 * err` | 321 s | Improved cornering response at `2.0 m/s`. |
+| 4.0 | `0.015 * err` | 172 s | Good speed, but visible oscillation on straightaways. |
+| 4.0 | `0.020 * err` | 175 s | Faster turn-in, but stronger zig-zagging wasted distance and slowed the lap. |
+| 5.7 | `0.015 * err` | **125.78 s** | **Best P lap time** (consistent on personal and lab machines). |
+| 6.0 | `0.020 * err` | Failed | Overshot sharp curves and lost the red line. |
 
-### Conclusions for Proportional (P) Controller
-
-Based on the experimental results shown in the table above, the proportional controller works well as a starting point, but it has some clear limitations:
-
-- **Zig-Zag Movement:** Increasing the steering gain to improve cornering at higher speeds causes the car to oscillate from side to side around the center of the track. For example, at `setV = 4.0 m/s`, increasing `Kp` from `0.015` to `0.020` slowed the lap time down from `172 s` to `175 s`, as the vehicle wasted distance making excessive steering corrections instead of following a smooth path.
-- **Maximum Speed Limit:** At `setV = 6.0 m/s`, the vehicle cannot complete the lap. At this speed, camera processing delay and the lack of derivative braking cause the car to overshoot sharp turns and lose sight of the red line completely.
-- **Controller Trade-offs:** A pure P controller struggles to balance high-speed stability with sharp-turn responsiveness. Adding a derivative term and adapting the speed dynamically to the curves are necessary next steps to improve performance.
-
-![P Controller Zig-Zag](assets/p_controller_simulation_zigZag.png)
-*Figure 2: Vehicle tracking the red line using the Proportional controller, exhibiting noticeable oscillatory (zig-zag) behavior.*
+**Takeaway & Next Step:** Pure proportional control hit a hard limit below `6.0 m/s` because any gain high enough for tight corners caused zig-zagging on straights. To go faster without losing the line, I needed derivative damping and speed adaptation in corners.
 
 ---
 
 ## 2. Proportional-Derivative (PD) Controller
 
-A **PD controller** adds a derivative action to anticipate how the error is changing, helping the car steer more smoothly and avoid overcorrecting at higher speeds.
+**Code:** [`code_PD_Controller.py`](./code_Controllers/code_PD_Controller/code_PD_Controller.py)
 
-### How It Works & Code Improvements
+### Process Followed
 
-- **Proportional (P):** Reacts to the current distance between the car and the center of the track (`e(t) = 320 - cX`).
-- **Derivative (D):** Evaluates how quickly the error changes between camera frames, acting as damping against sudden steering movements:
+1. **Adding Derivative Damping (`4.0–5.0 m/s` Constant Speed):** I introduced `d_err = err - prev_err` into the steering command (`setW = kp * err + kd * d_err`) and tested at `4.0 m/s`. Lowering `Kp` from `0.015` to `0.012` while raising `Kd` from `0.008` to `0.020` eliminated straight-line zig-zagging and improved the lap from `178 s` down to `166 s`. Raising constant speed to `5.0 m/s` (`Kp = 0.015`, `Kd = 0.018`) dropped the time further to `139 s`.
+2. **Switching to Dynamic Speed & `speed_factor` Scaling:** Because sharp corners capped constant speed, I replaced fixed `setV` with an error-dependent speed law:
+   $$
+   v = \max\big(V_{\min},\; V_{\max} - 0.015 \cdot |e(t)|\big)
+   $$
+   so the car accelerates when centered on straights and brakes automatically when entering turns. At higher speeds, sharp steering destabilized the car, so I scaled angular velocity inversely with speed (`speed_factor = 5.0 / setV`) and added a safety fallback (`HAL.setV(3.0)`) whenever `cX == 0` so the car slows down to recover the track if the line briefly disappears.
+3. **Iterative Speed Ramp-Up (`6.8` → `11.0 m/s`):** I raised the dynamic speed envelope in four steps: `5.0–6.8 m/s` (`131 s`, very smooth) → `5.5–7.8 m/s` (`126 s`) → `5.5–8.7 m/s` (`120.2 s` with `Kd = 0.035`) → `5.5–11.0 m/s` (`Kp = 0.011`, `Kd = 0.035`), achieving the best PD time of **`92 s`** (`92.14 s` on the recorded finish capture), though oscillations began to reappear at `11.0 m/s`.
 
-$$
-\Delta e(t) = e(t) - e(t - 1)
-$$
+![PD Controller Mid-Lap Execution](assets/pd_controller_simulation.jpg)
+*Figure 4: PD controller (`kp = 0.011`, `kd = 0.035`, dynamic `5.5–11.0 m/s`) tracking the red line smoothly at `21.94 s` (29% lap progress).*
 
-- **Dynamic Speed Adjustment:** Instead of driving at a constant speed, the linear velocity adjusts automatically based on how far the car is from the center of the line. This allows the car to accelerate on straight sections (where `e(t) ≈ 0`) and slow down automatically when entering curves:
+![PD Controller Final Lap Result](assets/pd_controller_result.jpg)
+*Figure 5: PD controller completing the circuit in `92.14 s` with the final tuned CPU configuration (`kp = 0.011`, `kd = 0.035`).*
 
-$$
-v = \max\big(V_{\min},\; V_{\max} - k_v \cdot |e(t)|\big)
-$$
+### Experimental Results: PD Controller (CPU, ~30% RTF)
 
-- **Speed-Based Steering Adjustment (`speed_factor`):** At high speeds, sharp steering commands can destabilize the vehicle. To prevent this, the steering output is scaled inversely with linear velocity:
-
-$$
-f_v = \frac{5.0}{v}, \qquad \omega = \big(K_p \cdot e(t) + K_d \cdot \Delta e(t)\big) \cdot f_v
-$$
-
-- **Line-Loss Safety Fallback:** If the car temporarily loses sight of the red line in a sharp corner (`cX = 0`), a safety rule lowers the speed to `v = 3.0 m/s` so the vehicle slows down and recovers the track.
-
-### Performance & Evaluation
-
-- **Strengths:**
-  - **Reduced Zig-Zagging:** The derivative term softens steering corrections on straight sections and when exiting curves.
-  - **Higher Top Speeds:** Combined with dynamic speed adjustment and `speed_factor` scaling, the car can reach up to 11.0 m/s on straightaways.
-- **Limitations:**
-  - **Sensitivity to Camera Noise:** Sudden jumps in the detected track center (`cX`) can cause abrupt steering reactions from the derivative term.
-  - **More Tuning Required:** Both `Kp` and `Kd`, along with the minimum and maximum speed limits, have to be adjusted together to balance speed and stability.
-
-### Experimental Results: PD Controller (CPU Version, ~30% RTF)
-
-| `setV` (m/s) | `Kp` | `Kd` | Lap Time | Result / Notes |
+| `setV` (m/s) | `Kp` | `Kd` | Lap Time | Observed Behavior |
 | :--- | :---: | :---: | :---: | :--- |
-| 4.0 (Constant) | 0.015 | 0.008 | 178 s | Baseline PD test; residual zig-zag still persists. |
-| 4.0 (Constant) | 0.012 | 0.015 | 168 s | Reduced `Kp` and increased damping (`Kd`) eliminated zig-zagging on straight lines. |
-| 4.0 (Constant) | 0.012 | 0.020 | 166 s | Smoother trajectory with visibly reduced zig-zag in curves. Completed lap 2 s faster due to minimized lateral deviation. |
-| 5.0 (Constant) | 0.015 | 0.018 | 139 s | Notable lap time reduction. Mild oscillations remain, but the derivative term provides enough stability for corners at 5.0 m/s. |
-| Dynamic (5.0 to 6.8) | 0.010 | 0.016 | 131 s | High stability with negligible oscillations. Adaptive speed negotiates corners at 5.0 m/s and exploits straightaways up to 6.8 m/s. |
-| Dynamic (5.5 to 7.8) | 0.012 | 0.018 | 126 s | Raising the cornering floor to 5.5 m/s and straightaway peak to 7.8 m/s shaved off 5 seconds while preserving damping stability. |
-| Dynamic (5.5 to 8.7) | 0.012 | 0.035 | 120.2 s | Increased maximum speed to 8.7 m/s and `Kd` to 0.035, improving lap time by 5.8 seconds, though mild oscillations returned. |
-| Dynamic (5.5 to 11.0) | 0.011 | 0.035 | **92 s** | **Best PD lap time** (verified on both personal and lab CPU setups). Increasing `V_max` to 11.0 m/s reduced lap time by 28.2 seconds, though at the cost of stronger oscillations at top speed. |
+| 4.0 (Constant) | 0.015 | 0.008 | 178 s | Initial PD test; mild zig-zag still present. |
+| 4.0 (Constant) | 0.012 | 0.015 | 168 s | Lower `Kp` and higher `Kd` removed straight-line zig-zag. |
+| 4.0 (Constant) | 0.012 | 0.020 | 166 s | Smoother cornering trajectory; 2 s faster from lower lateral deviation. |
+| 5.0 (Constant) | 0.015 | 0.018 | 139 s | Significant speedup; derivative damping held sharp turns with mild oscillation. |
+| Dynamic (5.0 to 6.8) | 0.010 | 0.016 | 131 s | Very stable; slowed in curves and accelerated on straights. |
+| Dynamic (5.5 to 7.8) | 0.012 | 0.018 | 126 s | Higher corner floor and straightaway peak saved 5 s with stable damping. |
+| Dynamic (5.5 to 8.7) | 0.012 | 0.035 | 120.2 s | Raising `V_max` and `Kd` cut 5.8 s; mild oscillations returned at peak speed. |
+| Dynamic (5.5 to 11.0) | 0.011 | 0.035 | **92 s** | **Best PD lap time** (verified on personal and lab CPUs); faster straights, stronger oscillation at `11.0 m/s`. |
 
-### Conclusions for Proportional-Derivative (PD) Controller
-
-Throughout the experiments, the PD controller proved very effective, offering a good balance between steering responsiveness and stability:
-
-1. **Reducing Oscillations:** Lowering `Kp` prevented initial overcorrections, while increasing `Kd` smoothed out steering and eliminated zig-zagging on straight sections.
-2. **Dynamic Speed & Steering Scaling:** Adjusting `v` based on track offset—together with `speed_factor` steering scaling—cut lap times from `178 s` down to **`92 s`**.
-3. **Speed vs. Stability Trade-off:** Pushing the maximum speed to 11.0 m/s brought back oscillations on fast sections, showing that even a well-tuned PD controller hits stability limits when CPU frame rates (~30% RTF) and reaction delays come into play at high speeds.
+**Takeaway & Next Step:** Dynamic speed, `speed_factor`, and derivative damping cut the lap time from `125.78 s` down to `92 s`. However, at `11.0 m/s` on CPU (~30% RTF), slight steady-state drift in long curves and residual oscillations limited further speed increases.
 
 ---
 
 ## 3. Proportional-Integral-Derivative (PID) Controller
 
-A **PID controller** combines proportional, integral, and derivative actions to keep the car closer to the line during long curves while maintaining smooth steering at high speeds.
+**Code:** [`code_PID__Controller.py`](./code_Controllers/code_PID__Controller/code_PID__Controller.py)
 
-### How It Works & Integral Limit Protection
+### Process Followed
 
-- **Proportional (P):** Reacts to the current distance between the car and the center of the track (`e(t) = 320 - cX`).
-- **Integral (I) with Anti-Windup Clamping:** Accumulates past errors over time to correct persistent deviations in long curves. To prevent *integral windup*—where prolonged turning causes the accumulated error to grow excessively and trigger oversteer on curve exit—the integral term is clamped within `[-1000, 1000]`:
+1. **Adding a Bounded Integral Term (`Ki` Sweep):** Starting directly from the best PD configuration (`5.5–11.0 m/s`, `Kp = 0.011`, `Kd = 0.035`), I added an accumulated error term `integral += err` clamped to `[-1000, 1000]` to prevent integral windup and oversteer when exiting long curves, and raised the line-loss fallback speed to `4.0 m/s`. I then swept `Ki` across four values:
+   - `Ki = 0.00001`: slightly steadier through long curves, improving the lap from `92 s` to `91 s`.
+   - `Ki = 0.00002`, `0.00005`, `0.00010`: introduced slow side-to-side swaying and worsened times (`92–93 s`), confirming high sensitivity to `Ki`.
+2. **Pushing CPU Top Speed (`5.5–12.0 m/s`):** With the improved cornering stability from `Ki = 0.00001`, I raised `V_max` to `12.0 m/s` on CPU. Initial validation runs clocked `85 s` and `87 s` (average **`86 s`**), and a subsequent CPU run with higher instantaneous RTF reached **`80.91 s`**.
+3. **Lab Benchmarking (CPU vs GPU Acceleration):** Running the same CPU controller (`5.5–11.0 m/s`) on a lab computer with software rendering dropped RTF and produced a `112 s` lap. Enabling **GPU acceleration** in the lab dramatically raised both RTF and camera refresh rate, removing the latency bottleneck and allowing a much more aggressive dynamic speed range:
+   $$
+   v = \max\big(8.0,\; 17.0 - 0.025 \cdot |e(t)|\big), \qquad \text{with } K_p = 0.015,\; K_i = 0.00001,\; K_d = 0.030
+   $$
+   This configuration set the overall record lap of **`48.58 s`**—a **94% reduction** compared to the initial `816 s` baseline.
 
-$$
-I(t) = \max\Big(-1000,\; \min\big(1000,\; I(t - 1) + e(t)\big)\Big)
-$$
-
-- **Derivative (D):** Measures how quickly the error changes (`Δe(t) = e(t) - e(t - 1)`) to prevent sudden steering oscillations.
-- **Complete Control Law (High-Speed GPU Configuration):**
-
-$$
-v = \max\big(8.0,\; 17.0 - 0.025 \cdot |e(t)|\big)
-$$
-
-$$
-f_v = \frac{5.0}{v}, \qquad \omega = \big(K_p \cdot e(t) + K_i \cdot I(t) + K_d \cdot \Delta e(t)\big) \cdot f_v
-$$
-
-*(Includes a safety fallback speed of `v = 4.0 m/s` when `cX = 0`.)*
-
-### Performance & Evaluation
-
-- **Strengths:**
-  - **Better Corner Tracking:** Helps the car stay closer to the inside of long curves and straighten out faster onto straight sections.
-  - **Controlled Integral Action:** Clamping the accumulated error prevents oversteering when exiting turns, keeping the trajectory predictable.
-- **Limitations:**
-  - **High Sensitivity to `Ki`:** Even slightly higher integral values (`Ki >= 0.00002`) worsen lap times by introducing slow, side-to-side swaying.
-  - **Hardware Speed Dependency:** At very high speeds (up to 17.0 m/s), the controller depends on faster simulation frame rates (GPU acceleration) to process camera images quickly enough.
-
-![PID Controller Line Following](assets/p_controller_simulation_PID.png)
-*Figure 3: Vehicle tracking the red line using the PID controller with dynamic speed adaptation and anti-windup clamping.*
-
-### Experimental Results: PID Controller (CPU Version @ ~30% RTF, unless indicated)
-
-| Experiment | `setV` (m/s) | `Kp` | `Ki` | `Kd` | Lap Time | Purpose / Notes |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| PD Baseline | Dynamic (5.5 to 11.0) | 0.011 | 0 | 0.035 | 92 s | Reference result using the PD controller. |
-| PID Test 1 | Dynamic (5.5 to 11.0) | 0.011 | 0.00001 | 0.035 | 91 s | A small integral contribution slightly reduced oscillations and improved lap time by 1 s. |
-| PID Test 2 | Dynamic (5.5 to 11.0) | 0.011 | 0.00002 | 0.035 | 92 s | Increasing integral action did not improve lap time compared with Test 1. |
-| PID Test 3 | Dynamic (5.5 to 11.0) | 0.011 | 0.00005 | 0.035 | 93 s | A stronger integral contribution increased lap time, showing negative effects from excessive integral action. |
-| PID Test 4 | Dynamic (5.5 to 11.0) | 0.011 | 0.00010 | 0.035 | 93 s | Confirmed performance degradation with a larger integral gain. |
-| PID Test 5 (Run 1) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | 85 s | With improved stability from `Ki = 0.00001`, maximum speed was raised to 12.0 m/s, achieving a faster time. |
-| PID Test 5 (Run 2) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | 87 s | Second validation run under the same configuration, confirming consistent improvement. |
-| PID Test 5 (Avg) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | **86 s** | Best average lap time on local CPU (`V_max = 12.0 m/s`). |
-| PID Lab Test (CPU) | Dynamic (5.5 to 11.0) | 0.011 | 0.00001 | 0.035 | 112 s | Executed on the laboratory computer using software (CPU) rendering (lower RTF caused slower effective execution). |
-| PID Lab Test (GPU) | Dynamic (8.0 to 17.0) | 0.015 | 0.00001 | 0.030 | **48.58 s** | **Best overall record.** Executed on the laboratory computer with GPU acceleration. Higher RTF and simulation refresh rates made PID benefits much more noticeable: rapid straight-line alignment (reaching 17.0 m/s) and sharper, well-corrected cornering trajectories. |
+![PID Controller CPU Execution](assets/pid_controller_cpu_result.jpg)
+*Figure 6: PID controller running on CPU (`kp = 0.011`, `ki = 0.00001`, `kd = 0.035`, dynamic `5.5–12.0 m/s`) finishing in `80.91 s`.*
 
 ![PID Controller GPU Record](assets/PID_Controller_GPU_Result.png)
-*Figure 4: GPU-accelerated PID execution achieving the 48.58 s record lap.*
+*Figure 7: GPU-accelerated PID execution in the lab (`kp = 0.015`, `ki = 0.00001`, `kd = 0.030`, dynamic `8.0–17.0 m/s`) achieving the `48.58 s` record lap.*
 
-### Conclusions for Proportional-Integral-Derivative (PID) Controller
+### Experimental Results: PID Controller (CPU @ ~30% RTF, unless indicated)
 
-1. **Fine-Tuning the Integral Gain:** Adding a small, bounded integral component (`Ki = 0.00001`) improved cornering precision compared to the PD controller, reducing the lap time from `92 s` to `91 s` at `V_max = 11.0 m/s` and allowing a top speed increase to 12.0 m/s that averaged **`86 s`** on CPU. Larger values (`Ki >= 0.00002`) proved counterproductive.
-2. **Impact of GPU Acceleration & RTF:** Under CPU-only execution (~30% RTF), reduced frame rates create noticeable control latency (explaining both the ceiling around 12.0 m/s and differences between personal and laboratory CPU timings). Enabling GPU hardware acceleration increased both the RTF and camera sampling frequency, allowing the car to handle a much higher speed range (8.0 to 17.0 m/s) and complete the lap in **48.58 seconds**—a **94% reduction** from the initial `816 s` baseline.
+| Experiment | `setV` (m/s) | `Kp` | `Ki` | `Kd` | Lap Time | Observed Behavior |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| PD Baseline | Dynamic (5.5 to 11.0) | 0.011 | 0 | 0.035 | 92 s | Reference lap from the best PD configuration. |
+| PID Test 1 | Dynamic (5.5 to 11.0) | 0.011 | 0.00001 | 0.035 | 91 s | Small integral action reduced curve drift and saved 1 s. |
+| PID Test 2 | Dynamic (5.5 to 11.0) | 0.011 | 0.00002 | 0.035 | 92 s | Higher `Ki` gave no improvement over Test 1. |
+| PID Test 3 | Dynamic (5.5 to 11.0) | 0.011 | 0.00005 | 0.035 | 93 s | Excessive integral action introduced swaying and slowed the lap. |
+| PID Test 4 | Dynamic (5.5 to 11.0) | 0.011 | 0.00010 | 0.035 | 93 s | Confirmed degradation with larger `Ki`. |
+| PID Test 5 (Run 1) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | 85 s | Increased `V_max` to `12.0 m/s` using `Ki = 0.00001`. |
+| PID Test 5 (Run 2) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | 87 s | Second validation run confirming consistent improvement. |
+| PID Test 5 (Avg) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | **86 s** | Benchmark average on local CPU (`V_max = 12.0 m/s`). |
+| PID Test 5 (Additional CPU Run) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | **80.91 s** | Best local CPU capture (higher instantaneous RTF; see Figure 6). |
+| PID Lab Test (CPU) | Dynamic (5.5 to 11.0) | 0.011 | 0.00001 | 0.035 | 112 s | Lab PC with software CPU rendering (lower RTF slowed execution). |
+| PID Lab Test (GPU) | Dynamic (8.0 to 17.0) | 0.015 | 0.00001 | 0.030 | **48.58 s** | **Best overall record.** Lab GPU acceleration raised RTF and camera sampling rate, supporting `17.0 m/s` straights and crisp cornering. |
 
 ---
 
 ## 4. Video Demonstrations
 
-Below are the recorded demonstrations of the best-performing configurations for each controller architecture, executed on my personal laptop with the CPU version (~30% RTF):
+Recorded demonstrations of the best CPU configuration for each controller architecture on my personal laptop (~30% RTF):
 
 - **Proportional (P) Controller (Best Lap CPU configuration):** [Watch Video Here](https://drive.google.com/file/d/1gb6rf0lg5fscB20teDClB2RMUlYdOXaF/view?usp=sharing)
 - **Proportional-Derivative (PD) Controller (Best Lap CPU configuration):** [Watch Video Here](https://drive.google.com/file/d/1qXxmF-Fxeka_33j-yTF0rdP9CEX1lF0W/view?usp=sharing)
 - **Proportional-Integral-Derivative (PID) Controller (Best Lap CPU configuration):** [Watch Video Here](https://drive.google.com/file/d/14sYH46qhBCYl0epYZtoR4DE6WoFyrpqF/view?usp=sharing)
 
-> **Note:** Because CPU execution runs around ~30% RTF, real-time lap durations are roughly 3× longer than simulated time, and runs captured on video can be slightly slower than benchmark runs due to the additional CPU overhead of screen recording.
+> **Note:** Because CPU execution runs around ~30% RTF, wall-clock lap durations are roughly 3× longer than simulated time, and runs captured on video can be slightly slower than benchmark runs due to the additional CPU overhead of screen recording.
