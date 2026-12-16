@@ -46,11 +46,7 @@ The first working prototype focused on getting the full FSM, GPS-to-ENU navigati
 
 To eliminate the duplicate counts observed in `v1` and tighten visual coverage, I made three targeted changes:
 
-1. **Central Frame Filtering & Pixel-to-Water Projection:** Detections near the image border were discarded by keeping only faces within the central 84% of the frame (`[0.08, 0.92]` of width and height). Each detected face's pixel offset in the rotated image was inverse-rotated back to the original camera frame and projected onto the water surface using a calibrated scale (`CAMERA_FOV_SCALE = 1.65` for ~80° FOV):
-   $$
-   s_{\text{px}} = \frac{\max(Z_c, 1.0) \cdot s_{\text{FOV}}}{W_{\text{img}}}, \qquad X_{\text{face}} = X_c - \Delta v \cdot s_{\text{px}}, \quad Y_{\text{face}} = Y_c - \Delta u \cdot s_{\text{px}}
-   $$
-   Repeated sightings of the same survivor now mapped to within ~0.3 m of the same physical point on the water.
+1. **Central Frame Filtering & Pixel-to-Water Projection:** Detections near the image border were discarded by keeping only faces within the central 84% of the frame (`[0.08, 0.92]` of width and height). Each detected face's pixel offset in the rotated image was inverse-rotated back to the original camera frame and projected onto the water surface using a calibrated scale (`CAMERA_FOV_SCALE = 1.65` for ~80° FOV): $s_{\text{px}} = \frac{\max(Z_c, 1.0) \cdot s_{\text{FOV}}}{W_{\text{img}}}$, $X_{\text{face}} = X_c - \Delta v \cdot s_{\text{px}}$, and $Y_{\text{face}} = Y_c - \Delta u \cdot s_{\text{px}}$. Repeated sightings of the same survivor now mapped to within ~0.3 m of the same physical point on the water.
 2. **Stricter Deduplication Threshold:** Raised `DUPLICATE_RADIUS` to `3.2 m` over the projected water coordinates, cleanly rejecting repeat sightings while still separating all 6 survivors.
 3. **Tighter Spiral Coverage:** Reduced `SPIRAL_SPACING` from `3.5 m` to `2.2 m`, `THETA_STEP` from `20°` to `15°`, `TOLERANCE` to `0.7 m`, and `MAX_RADIUS` to `20.0 m`.
 

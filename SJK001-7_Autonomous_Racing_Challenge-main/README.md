@@ -109,11 +109,7 @@ A **Proportional-Derivative (PD) controller** extends the P controller with a de
 ### Process Followed
 
 1. **Adding Derivative Damping (`4.0–5.0 m/s` Constant Speed):** I introduced `d_err = err - prev_err` into the steering command (`setW = kp * err + kd * d_err`) and tested at `4.0 m/s`. Lowering `Kp` from `0.015` to `0.012` while raising `Kd` from `0.008` to `0.020` eliminated straight-line zig-zagging and improved the lap from `178 s` down to `166 s`. Raising constant speed to `5.0 m/s` (`Kp = 0.015`, `Kd = 0.018`) dropped the time further to `139 s`.
-2. **Switching to Dynamic Speed & `speed_factor` Scaling:** Because sharp corners capped constant speed, I replaced fixed `setV` with an error-dependent speed law:
-   $$
-   v = \max\big(V_{\min},\; V_{\max} - 0.015 \cdot |e(t)|\big)
-   $$
-   so the car accelerates when centered on straights and brakes automatically when entering turns. At higher speeds, sharp steering destabilized the car, so I scaled angular velocity inversely with speed (`speed_factor = 5.0 / setV`) and added a safety fallback (`HAL.setV(3.0)`) whenever `cX == 0` so the car slows down to recover the track if the line briefly disappears.
+2. **Switching to Dynamic Speed & `speed_factor` Scaling:** Because sharp corners capped constant speed, I replaced fixed `setV` with an error-dependent speed law ($v = \max(V_{\min}, V_{\max} - 0.015 \cdot |e(t)|)$) so the car accelerates when centered on straights and brakes automatically when entering turns. At higher speeds, sharp steering destabilized the car, so I scaled angular velocity inversely with speed (`speed_factor = 5.0 / setV`) and added a safety fallback (`HAL.setV(3.0)`) whenever `cX == 0` so the car slows down to recover the track if the line briefly disappears.
 3. **Iterative Speed Ramp-Up (`6.8` → `11.0 m/s`):** I raised the dynamic speed envelope in four steps: `5.0–6.8 m/s` (`131 s`, very smooth) → `5.5–7.8 m/s` (`126 s`) → `5.5–8.7 m/s` (`120.2 s` with `Kd = 0.035`) → `5.5–11.0 m/s` (`Kp = 0.011`, `Kd = 0.035`), achieving the best PD time of **`92 s`** (`92.14 s` on the recorded finish capture), though oscillations began to reappear at `11.0 m/s`.
 
 ![PD Controller Mid-Lap Execution](assets/pd_controller_simulation.jpg)
@@ -151,11 +147,7 @@ A **Proportional-Integral-Derivative (PID) controller** adds an integral term (`
    - `Ki = 0.00001`: slightly steadier through long curves, improving the lap from `92 s` to `91 s`.
    - `Ki = 0.00002`, `0.00005`, `0.00010`: introduced slow side-to-side swaying and worsened times (`92–93 s`), confirming high sensitivity to `Ki`.
 2. **Pushing CPU Top Speed (`5.5–12.0 m/s`):** With the improved cornering stability from `Ki = 0.00001`, I raised `V_max` to `12.0 m/s` on CPU. Initial validation runs clocked `85 s` and `87 s` (average **`86 s`**), and a subsequent CPU run with higher instantaneous RTF reached **`80.91 s`**.
-3. **Lab Benchmarking (CPU vs GPU Acceleration):** Running the same CPU controller (`5.5–11.0 m/s`) on a lab computer with software rendering dropped RTF and produced a `112 s` lap. Enabling **GPU acceleration** in the lab dramatically raised both RTF and camera refresh rate, removing the latency bottleneck and allowing a much more aggressive dynamic speed range:
-   $$
-   v = \max\big(8.0,\; 17.0 - 0.025 \cdot |e(t)|\big), \qquad \text{with } K_p = 0.015,\; K_i = 0.00001,\; K_d = 0.030
-   $$
-   This configuration set the overall record lap of **`48.58 s`**—a **94% reduction** compared to the initial `816 s` baseline.
+3. **Lab Benchmarking (CPU vs GPU Acceleration):** Running the same CPU controller (`5.5–11.0 m/s`) on a lab computer with software rendering dropped RTF and produced a `112 s` lap. Enabling **GPU acceleration** in the lab dramatically raised both RTF and camera refresh rate, removing the latency bottleneck and allowing a much more aggressive dynamic speed range ($v = \max(8.0, 17.0 - 0.025 \cdot |e(t)|)$, with `Kp = 0.015`, `Ki = 0.00001`, `Kd = 0.030`). This configuration set the overall record lap of **`48.58 s`**—a **94% reduction** compared to the initial `816 s` baseline.
 
 ![PID Controller CPU Execution](assets/pid_controller_cpu_result.jpg)
 *Figure 6: PID controller running on CPU (`kp = 0.011`, `ki = 0.00001`, `kd = 0.035`, dynamic `5.5–12.0 m/s`) finishing in `80.91 s`.*
