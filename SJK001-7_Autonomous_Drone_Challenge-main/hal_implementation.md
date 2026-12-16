@@ -1,143 +1,100 @@
 # HAL-Based Implementation: Rescue People
 
-This document details the autonomous navigation, coordinate transformation, and computer vision pipeline implemented using JdeRobot's **Hardware Abstraction Layer (`HAL`)** and **`WebGUI`** APIs to solve the *Rescue People* challenge across three progressive versions:
+This document explains the development process behind the **Rescue People** autonomous drone solution built on JdeRobot's **Hardware Abstraction Layer (`HAL`)** and **`WebGUI`** APIs. Rather than jumping straight to the final code, the solution evolved through three versions—each created to fix a concrete issue observed in simulation:
 
-1. **`code_ver_repeatedFaces.py` (v1 — Baseline Position Control):** Initial prototype using `HAL.set_cmd_pos()` and raw drone-center logging.
-2. **`HAL_implementation_slow_speed.py` (v2 — Calibrated Water-Surface Projection):** Tightened spiral geometry with camera-to-water projection to eliminate duplicate detections.
-3. **`HAL_implementation_high_speed.py` (v3 — Hybrid Velocity + Position Control):** High-speed ENU-to-body velocity navigation (`HAL.set_cmd_vel()`) with a damped position-hold handoff (`ALIGN_BOAT`) for rapid mission execution and precise deck landing.
-
----
-
-## 1. System Architecture & State Machine
-
-To ensure predictable, modular behavior and clear terminal telemetry during execution, the mission logic is structured as a deterministic **Finite State Machine (FSM)** running inside the `Frequency.tick()` control loop:
-
-1. **`TAKEOFF`:** Records the initial boat deck coordinates `(start_x, start_y, start_z)` and commands the quadrotor to ascend to 4.0 m above deck (`target_alt = start_z + 4.0 m`) using `HAL.takeoff(target_alt)`.
-2. **`GO_TO_ZONE`:** Navigates toward the estimated midpoint of the survivors at constant altitude and fixed heading (`yaw = 0.0 rad`)—using `HAL.set_cmd_pos()` in `v1`/`v2` or fast proportional-braking velocity control (`HAL.set_cmd_vel()` up to 5.5 m/s) in `v3`.
-3. **`SPIRAL`:** Executes an outward **Archimedean Spiral** around the survivors' midpoint while continuously analyzing frames from the ventral camera (`HAL.get_ventral_image()`).
-4. **`RETURN`:** Triggered automatically once all 6 expected victims are found or the maximum search radius is reached, commanding the drone back to `(start_x, start_y)`.
-5. **`ALIGN_BOAT` *(v3 Hybrid Controller)*:** Once within `ALIGN_HANDOFF_DIST = 3.0 m` of the safety boat, switches from velocity commands (`HAL.set_cmd_vel()`) back to position hold (`HAL.set_cmd_pos()`) and waits until centered within `LAND_TOLERANCE = 0.55 m` for `STABILIZE_TICKS = 25` (~0.8 s) to eliminate residual momentum before descent.
-6. **`LANDING`:** Initiates descent onto the safety boat deck via `HAL.land()` and monitors vertical altitude until touchdown (`cz <= start_z + 0.25 m`).
-7. **`FINISHED`:** Prints the final deduplicated rescue report containing both global GPS and local metric coordinates for all located survivors.
+- [1. Shared Mission Architecture (Brief Overview)](#1-shared-mission-architecture-brief-overview)
+- [2. Iterative Development Process (`v1` → `v2` → `v3`)](#2-iterative-development-process-v1--v2--v3)
+  - [2.1 `v1` — Baseline Position Control (`code_ver_repeatedFaces.py`)](#21-v1--baseline-position-control-code_ver_repeatedfacespy)
+  - [2.2 `v2` — Calibrated Water-Surface Projection (`HAL_implementation_slow_speed.py`)](#22-v2--calibrated-water-surface-projection-hal_implementation_slow_speedpy)
+  - [2.3 `v3` — Hybrid Velocity + Position Control (`HAL_implementation_high_speed.py`)](#23-v3--hybrid-velocity--position-control-hal_implementation_high_speedpy)
+- [3. Parameters & Experimental Comparison](#3-parameters--experimental-comparison)
 
 ---
 
-## 2. Coordinate Frame Transformations
+## 1. Shared Mission Architecture (Brief Overview)
 
-### GPS ↔ Local ENU Projection
+All three HAL versions share the same core structure inside the `Frequency.tick()` control loop:
 
-The `HAL.set_cmd_pos(x, y, z, az)` API operates in a local metric **ENU (East-North-Up)** Cartesian frame relative to the simulation world origin, where `+X` points **East**, `+Y` points **North**, and `+Z` points **Up**.
-
-Given the reference GPS coordinates in Degrees, Minutes, and Seconds (DMS):
-
-- **Safety Boat (Takeoff Origin):** 40° 16' 48.2" N, 3° 49' 03.5" W
-- **Estimated Survivors Midpoint:** 40° 16' 47.23" N, 3° 49' 01.78" W
-
-DMS values are converted to signed decimal degrees (`lat`, `lon`). Because the operational area spans less than 100 m, a local tangent-plane metric projection provides sub-centimeter accuracy:
-
-$$
-M_{\text{lat}} = 111132.9\text{ m/deg}, \quad M_{\text{lon}} = 111319.5 \cdot \cos(\text{lat}_{\text{boat}})\text{ m/deg}
-$$
-
-The relative displacement vector from the safety boat to the search center is:
-
-$$
-\Delta X_{\text{ENU}} = (\text{lon}_{\text{survivors}} - \text{lon}_{\text{boat}}) \cdot M_{\text{lon}} \approx +40.63\text{ m (East)}
-$$
-
-$$
-\Delta Y_{\text{ENU}} = (\text{lat}_{\text{survivors}} - \text{lat}_{\text{boat}}) \cdot M_{\text{lat}} \approx -29.93\text{ m (South)}
-$$
-
-### World ENU to Body-Frame Velocity Control (`v3` — `HAL_implementation_high_speed.py`)
-
-While `HAL.set_cmd_pos()` expects global ENU coordinates, `HAL.set_cmd_vel(vx, vy, vz, az)` expects linear velocities expressed in the quadrotor's **body frame**. In `v3`, the desired horizontal speed vector toward the target is computed in ENU (with linear deceleration during transit and return) and rotated into body coordinates using `yaw = HAL.get_yaw()` (angle $\psi$):
-
-$$
-v = \min\big(v_{\max}, \max(v_{\min}, k_v \cdot d)\big)
-$$
-
-$$
-v_{x,\text{body}} = \cos(\psi) v_{x,\text{world}} + \sin(\psi) v_{y,\text{world}}, \quad v_{y,\text{body}} = -\sin(\psi) v_{x,\text{world}} + \cos(\psi) v_{y,\text{world}}
-$$
-
-Altitude and heading are stabilized simultaneously via clamped proportional feedback:
-
-$$
-v_z = \text{clip}\big(1.5 (Z_t - Z_c), -1.5, 1.5\big), \quad \omega_z = \text{clip}\big(1.5 \cdot \text{atan2}(\sin(-\psi), \cos(-\psi)), -1.0, 1.0\big)
-$$
-
-### Pixel-to-Water Surface Projection (`v2` & `v3`)
-
-Rather than recording the drone's own center coordinates `(cx, cy)` when a face is spotted off-center in the camera frame (as in `v1`), each detection's pixel offset in the rotated image is inverse-rotated back to the original camera frame `(dx, dy)` and projected onto the water surface using the calibrated field-of-view scale (`CAMERA_FOV_SCALE = 1.65` for an ~80° FOV):
-
-$$
-s_{\text{px}} = \frac{\max(Z_c, 1.0) \cdot s_{\text{FOV}}}{W_{\text{img}}}
-$$
-
-$$
-X_{\text{face}} = X_c - \Delta v \cdot s_{\text{px}}, \quad Y_{\text{face}} = Y_c - \Delta u \cdot s_{\text{px}}
-$$
-
-Finally, the inverse tangent-plane transformation recovers each survivor's global GPS coordinates for the final report:
-
-$$
-\text{lat}_{\text{victim}} = \text{lat}_{\text{boat}} + \frac{Y_{\text{face}} - Y_{\text{start}}}{M_{\text{lat}}}, \quad \text{lon}_{\text{victim}} = \text{lon}_{\text{boat}} + \frac{X_{\text{face}} - X_{\text{start}}}{M_{\text{lon}}}
-$$
+- **Finite State Machine (FSM):** Organizes the mission into clear sequential states with terminal logging: `TAKEOFF` (climb to `start_z + 4.0 m`) → `GO_TO_ZONE` (fly to the estimated survivors' midpoint at `yaw = 0.0 rad`) → `SPIRAL` (sweep the search area while scanning the ventral camera) → `RETURN` (triggered as soon as 6 victims are found or `MAX_RADIUS` is reached) → `ALIGN_BOAT` *(added in `v3`)* → `LANDING` (`HAL.land()` until `cz <= start_z + 0.25 m`) → `FINISHED` (print final GPS and ENU report).
+- **GPS ↔ Local ENU Conversion:** Because `HAL.set_cmd_pos(x, y, z, az)` operates in local metric ENU coordinates (`+X` East, `+Y` North, `+Z` Up), the boat origin (`40° 16' 48.2" N, 3° 49' 03.5" W`) and estimated survivors' midpoint (`40° 16' 47.23" N, 3° 49' 01.78" W`) are converted using local tangent-plane scale factors (`M_lat = 111132.9 m/deg`, `M_lon = 111319.5 * cos(lat_boat) m/deg`), yielding a displacement of `ΔX ≈ +40.63 m` (East) and `ΔY ≈ -29.93 m` (South). The inverse conversion recovers each victim's GPS coordinates for the final report.
+- **Outward Archimedean Spiral:** Once at `(center_x, center_y)`, waypoints expand outward linearly with angle (`r(θ) = SPIRAL_SPACING · θ / 2π`, projected as `X = center_x + r cos(θ)`, `Y = center_y + r sin(θ)`) to guarantee systematic visual coverage without gaps.
+- **Multi-Angle Face Detection & Dual WebGUI:** Ventral frames (`HAL.get_ventral_image()`) are evaluated with OpenCV's Haar Cascade (`haarcascade_frontalface_default.xml`) across 8 discrete rotations (`0°, 90°, 180°, 270°, 45°, 135°, 225°, 315°`) because floating survivors lie at arbitrary angles while the drone maintains `yaw = 0.0 rad`. The search short-circuits on the first hit to preserve frame rate, streaming the annotated RGB image (state, `Found: X/6`, green bounding boxes) to the right WebGUI panel and the grayscale inspection frame to the left panel.
 
 ---
 
-## 3. Area Coverage: Archimedean Spiral
+## 2. Iterative Development Process (`v1` → `v2` → `v3`)
 
-Once the drone reaches the estimated midpoint `(center_x, center_y)`, it sweeps the surrounding water using an outward **Archimedean Spiral**, whose polar radius $r$ grows linearly with the swept angle $\theta$:
+### 2.1 `v1` — Baseline Position Control (`code_ver_repeatedFaces.py`)
 
-$$
-r(\theta) = b' \cdot \frac{\theta}{2\pi}
-$$
+**Code:** [`code_ver_repeatedFaces.py`](./code_Drone/code_ver_repeatedFaces/code_ver_repeatedFaces.py)
 
-- **Loop Spacing (`SPIRAL_SPACING`):** Set to 3.5 m in `v1`, tightened to 2.2 m in `v2` (`slow_speed`) for dense position-controlled overlap, and calibrated to 2.8 m in `v3` (`high_speed`) to balance full camera overlap with continuous 2.8 m/s tangential flight.
-- **Angular Step & Lookahead:** $\theta$ increments by 15° (20° in `v1`). In `v3`, starting at 180° with a lookahead tolerance of `SPIRAL_TOLERANCE = 1.15 m` lets the drone chain consecutive waypoints smoothly without decelerating at every vertex.
+The first working prototype focused on getting the full FSM, GPS-to-ENU navigation, Archimedean spiral, and Haar Cascade detection running end to end using position commands (`HAL.set_cmd_pos()`), `SPIRAL_SPACING = 3.5 m`, `THETA_STEP = 20°`, `TOLERANCE = 1.0 m`, and `MAX_RADIUS = 25.0 m`.
 
-At each step, polar coordinates $(r, \theta)$ are projected into local ENU waypoints:
+**Problems discovered during testing:**
+1. **Wave & Sun-Glint False Positives:** An initial attempt using global histogram equalization (`cv2.equalizeHist`) amplified contrast on ocean wave crests and triggered false detections. Switching directly to raw grayscale with `scaleFactor=1.1`, `minNeighbors=5`, and `minSize=(22, 22)` eliminated wave reflections while keeping good recall on faces.
+2. **Duplicate Victim Detections:** Whenever a face was detected, `v1` stored the **drone's own center position** `(cx, cy)` and checked deduplication with `DUPLICATE_RADIUS = 2.5 m`. Because a survivor enters near one edge of the ventral camera frame and exits near the opposite edge (~2.6 m of drone travel), the exact same person could be registered twice—inflating the `Found: X/6` counter and risking an early return before finding all 6 distinct survivors.
 
-$$
-X_{\text{new}} = X_{\text{center}} + r \cos(\theta), \quad Y_{\text{new}} = Y_{\text{center}} + r \sin(\theta)
-$$
+![HAL v1 Duplicate Face Detection](./assets/HAL_v1_repeated_faces.jpg)
 
-The spiral terminates immediately when all 6 expected targets are registered (`EXPECTED_SURVIVORS = 6`) or when $r$ exceeds `MAX_RADIUS` (25.0 m in `v1`, 20.0 m in `v2`/`v3`).
+*Figure 1: `v1` (`code_ver_repeatedFaces.py`) logging an already-seen survivor near the frame edge as `DETECTION 5/6` (`Local ENU: (34.03, -36.11) m`, the drone's own position rather than the projected face position).*
 
 ---
 
-## 4. Computer Vision & Face Recognition Techniques
+### 2.2 `v2` — Calibrated Water-Surface Projection (`HAL_implementation_slow_speed.py`)
 
-Real-time victim detection is performed on the ventral camera feed (`HAL.get_ventral_image()`) using OpenCV's **Viola-Jones Haar Cascade** classifier (`haarcascade_frontalface_default.xml`):
+**Code:** [`HAL_implementation_slow_speed.py`](./code_Drone/HAL_implementation_slow_speed/HAL_implementation_slow_speed.py)
 
-**1. Multi-Orientation Rotation Search (8 Angles)**
+To eliminate the duplicate counts observed in `v1` and tighten visual coverage, I made three targeted changes:
 
-Because floating survivors lie in arbitrary orientations in the water while the drone flies in *Heads-Free* mode (`yaw = 0.0 rad`), every grayscale frame is evaluated across 8 discrete orientations: `0°, 90°, 180°, 270°, 45°, 135°, 225°, 315°`. As soon as a face is detected at a given angle, bounding boxes are drawn on the rotated frame and the search short-circuits to preserve real-time frame rates.
+1. **Central Frame Filtering & Pixel-to-Water Projection:** Detections near the image border were discarded by keeping only faces within the central 84% of the frame (`[0.08, 0.92]` of width and height). Each detected face's pixel offset in the rotated image was inverse-rotated back to the original camera frame and projected onto the water surface using a calibrated scale (`CAMERA_FOV_SCALE = 1.65` for ~80° FOV):
+   $$
+   s_{\text{px}} = \frac{\max(Z_c, 1.0) \cdot s_{\text{FOV}}}{W_{\text{img}}}, \qquad X_{\text{face}} = X_c - \Delta v \cdot s_{\text{px}}, \quad Y_{\text{face}} = Y_c - \Delta u \cdot s_{\text{px}}
+   $$
+   Repeated sightings of the same survivor now mapped to within ~0.3 m of the same physical point on the water.
+2. **Stricter Deduplication Threshold:** Raised `DUPLICATE_RADIUS` to `3.2 m` over the projected water coordinates, cleanly rejecting repeat sightings while still separating all 6 survivors.
+3. **Tighter Spiral Coverage:** Reduced `SPIRAL_SPACING` from `3.5 m` to `2.2 m`, `THETA_STEP` from `20°` to `15°`, `TOLERANCE` to `0.7 m`, and `MAX_RADIUS` to `20.0 m`.
 
-**2. Wave & Sun-Glint False-Positive Suppression**
+**Outcome:** `v2` reliably located **6/6 unique survivors** with zero duplicates and landed accurately back on the boat deck. However, because `HAL.set_cmd_pos()` decelerated at every tight spiral waypoint, a full mission took **`~27 min` wall-clock time** (`~8.9 min` simulated time at 32–34% RTF).
 
-Global histogram equalization (`cv2.equalizeHist`) was discarded because it amplified contrast on ocean wave crests. Operating directly on raw grayscale intensity with `scaleFactor=1.1`, `minNeighbors=5`, and `minSize=(22, 22)` effectively rejects water reflections while maintaining high recall on human faces.
+![HAL v2 Slow Face Detection](./assets/HAL_v2_slow_detection.jpg)
 
-**3. Eliminating Duplicate Detections via Ground Projection (`DUPLICATE_RADIUS`)**
+*Figure 2: `v2` (`HAL_implementation_slow_speed.py`) detecting Survivor 3/6 during the tight `2.2 m` spiral (`Found: 3/6`) and logging the projected `Survivor ENU: (36.28, -36.03) m`.*
 
-In `v1` (`code_ver_repeatedFaces.py`), storing the drone's own position `(cx, cy)` with `DUPLICATE_RADIUS = 2.5 m` allowed a survivor crossing from the top to the bottom edge of the camera view (~2.6 m of drone travel) to be counted twice. In `v2` and `v3`, keeping the inner 84% of the frame (`[0.08, 0.92]` of width and height) and projecting each face's pixel offset onto the water surface maps repeated sightings of the same person to the same physical coordinate within ~0.3 m. Candidate detections are accepted only when their Euclidean distance to every previously stored victim satisfies:
+![HAL v2 Successful Execution and Landing](./assets/example_HAL_version.png)
 
-$$
-d_i = \sqrt{(X_{\text{face}} - X_i)^2 + (Y_{\text{face}} - Y_i)^2} \ge 3.2\text{ m}
-$$
+*Figure 3: `v2` mission completion (`FINISHED | Found: 6/6`), showing the quadrotor safely landed back on the safety boat deck and the final deduplicated rescue report in the console.*
 
-This eliminates duplicate counts while distinguishing all 6 survivors.
-
-**4. Dual-Panel WebGUI Telemetry**
-
-- **Right Panel (`WebGUI.showImage`):** Streams the live RGB feed annotated with current FSM state, survivor counter (`Found: X/6`), and green bounding boxes around detected faces.
-- **Left Panel (`WebGUI.showLeftImage`):** Streams the grayscale inspection frame evaluated by the cascade classifier.
+- **Video (`v2` — ~27 min real time @ 32–34% RTF):** [Watch on Google Drive (All 6/6 Faces Detected & Safe Return)](https://drive.google.com/file/d/1Sq_tSTiu0yIX2BIe87TQG6aR855z4k1N/view?usp=drive_link)
 
 ---
 
-## 5. Flight & Perception Parameters Across All Three Files
+### 2.3 `v3` — Hybrid Velocity + Position Control (`HAL_implementation_high_speed.py`)
+
+**Code:** [`HAL_implementation_high_speed.py`](./code_Drone/HAL_implementation_high_speed/HAL_implementation_high_speed.py)
+
+With perception and deduplication solved in `v2`, the next bottleneck was mission duration (~27 min). To speed up flight without sacrificing detection recall or landing precision, I migrated transit, search, and return to velocity control:
+
+1. **ENU-to-Body Velocity Control (`HAL.set_cmd_vel()`):** Unlike `set_cmd_pos()` (which uses world ENU), `HAL.set_cmd_vel(vx, vy, vz, az)` expects velocities in the drone's **body frame**. I computed proportional-braking world ENU speeds (`5.5 m/s` outbound transit, `2.8 m/s` spiral and return) and rotated them into the body frame using `yaw = HAL.get_yaw()`, while stabilizing altitude (`vz`) and heading (`az`) with clamped proportional feedback.
+2. **Continuous Lookahead Spiral:** Calibrated `SPIRAL_SPACING` to `2.8 m`, started the spiral at `180°`, and increased `SPIRAL_TOLERANCE` to `1.15 m` so the drone smoothly chained consecutive waypoints at `2.8 m/s` without braking at every vertex.
+3. **Damped Deck Landing (`ALIGN_BOAT`):** Returning under velocity control carried residual horizontal momentum over the safety boat. To prevent overshooting the deck, I added an intermediate `ALIGN_BOAT` state: once within `ALIGN_HANDOFF_DIST = 3.0 m` of `(start_x, start_y)`, the controller switches back to position hold (`HAL.set_cmd_pos()`) and waits until centered within `LAND_TOLERANCE = 0.55 m` for `STABILIZE_TICKS = 25` (~0.8 s) before calling `HAL.land()`.
+
+**Outcome:** `v3` located all **6/6 unique survivors** and landed cleanly on the boat deck in **`~10 min` wall-clock time** (`~3.3 min` simulated time at 32–34% RTF)—roughly **2.7× faster (~63% reduction)** than `v2`.
+
+![HAL v3 High-Speed Face Detection](./assets/HAL_v3_high_speed_detection.jpg)
+
+*Figure 4: `v3` (`HAL_implementation_high_speed.py`) detecting Survivor 1/6 (`SPIRAL (VEL) | Found: 1/6`) on an angled rotation frame, showing both the rotated grayscale inspection panel and green bounding box.*
+
+![HAL v3 High-Speed Landing and Final Report](./assets/HAL_v3_high_speed_landing.jpg)
+
+*Figure 5: `v3` mission completion (`FINISHED (VEL) | Found: 6/6`), showing the `[ALIGN_BOAT]` handoff, centered touchdown on the boat's green deck, and the final 6-survivor rescue report.*
+
+- **Video (`v3` — ~10 min real time @ 32–34% RTF):** [Watch on Google Drive (High-Speed Hybrid Control & Precision Landing)](https://drive.google.com/file/d/1ZBq2oVky0jB_mEQdThTTyRZeGty1f7HD/view?usp=sharing)
+
+---
+
+## 3. Parameters & Experimental Comparison
+
+### Flight & Perception Parameters Across Versions
 
 | Parameter | `v1`: `code_ver_repeatedFaces.py` | `v2`: `HAL_implementation_slow_speed.py` | `v3`: `HAL_implementation_high_speed.py` | Purpose & Impact |
 | :--- | :---: | :---: | :---: | :--- |
@@ -152,9 +109,7 @@ This eliminates duplicate counts while distinguishing all 6 survivors.
 | **Cruise / Spiral Speeds** | Fixed internal controller | Fixed internal controller | `5.5 m/s` out / `2.8 m/s` spiral & return | Fast transit with controlled search and return speeds. |
 | **Landing Alignment** | Direct `HAL.land()` | Direct `HAL.land()` | `ALIGN_BOAT` (< 0.55 m for 25 ticks) | Damps horizontal inertia before descending onto the boat. |
 
----
-
-## 6. Experimental Results & Version Comparison
+### Experimental Results Summary
 
 | Evaluation Metric | `v1`: Baseline (`repeatedFaces`) | `v2`: Calibrated (`slow_speed`) | `v3`: Hybrid Fast (`high_speed`) |
 | :--- | :--- | :--- | :--- |
@@ -166,12 +121,3 @@ This eliminates duplicate counts while distinguishing all 6 survivors.
 | **Touchdown Behavior** | Direct descent | Accurate landing | Stabilized deck touchdown via `ALIGN_BOAT` |
 
 > **Note on RTF:** During recorded CPU executions, Gazebo ran at a **Real-Time Factor (RTF) between 32% and 34%**, meaning wall-clock duration was roughly 3× longer than simulated flight time.
-
-### Visual & Video Demonstrations
-
-![HAL-Based Implementation (v2 Slow) Successful Execution](./assets/example_HAL_version.png)
-
-*Figure 1: Successful mission completion in the `v2` (`HAL_implementation_slow_speed.py`) execution (`FINISHED | Found: 6/6`), showing the quadrotor safely landed back on the safety boat deck and the final rescue report printed in the console.*
-
-- **`v2` (`HAL_implementation_slow_speed.py` — ~27 min real time @ 32–34% RTF):** [Watch Video on Google Drive (All 6/6 Faces Detected & Safe Return)](https://drive.google.com/file/d/1Sq_tSTiu0yIX2BIe87TQG6aR855z4k1N/view?usp=drive_link) — *Demonstrates position-controlled flight, the tight 2.2 m Archimedean spiral sweep, duplicate-free detection of all six floating survivors, and safe return to the boat.*
-- **`v3` (`HAL_implementation_high_speed.py` — ~10 min real time @ 32–34% RTF):** [Watch Video on Google Drive (High-Speed Hybrid Control & Precision Landing)](https://drive.google.com/file/d/1ZBq2oVky0jB_mEQdThTTyRZeGty1f7HD/view?usp=sharing) — *Demonstrates the ~2.7× faster hybrid velocity flight (`HAL.set_cmd_vel()`), smooth 2.8 m lookahead spiral sweep, and stabilized `ALIGN_BOAT` deck landing.*

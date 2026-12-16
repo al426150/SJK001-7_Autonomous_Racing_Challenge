@@ -1,119 +1,102 @@
 # Direct ROS 2 Implementation (Aerostack2): Rescue People
 
-This document describes the direct **ROS 2 (`rclpy`)** solution for the **Rescue People** autonomous drone mission across two iterative versions:
+After stabilizing the navigation, spiral search, and vision pipeline in HAL (`v3`), I re-implemented the solution directly in **native ROS 2 (`rclpy`)** communicating with the **Aerostack2** simulation stack under the `/drone` namespace, following the [JdeRobot Robotics Academy Rescue People ROS 2 guidelines](https://jderobot.github.io/RoboticsAcademy/exercises/Drones/rescue_people).
 
-1. **`Ro2_implementation.py` (`v1` — Compact Prototype):** Initial native ROS 2 prototype relying solely on `TF2` lookups and compact inline helpers.
-2. **`Ro2_implementation_v2.py` (`v2` — Final Implementation):** Refined, modular ROS 2 node with dual localization (`/drone/self_localization/pose` + `TF2` fallback), full quaternion heading support, and synchronized console/ROS 2 logging.
+Both versions below reuse the same GPS-to-ENU conversion, `2.8 m` lookahead Archimedean spiral, 8-angle Haar Cascade detector, and pixel-to-water projection (`CAMERA_FOV_SCALE = 1.65`, `DUPLICATE_RADIUS = 3.2 m`) developed in [hal_implementation.md](./hal_implementation.md), focusing this document on the **ROS 2 migration and the iterative refinement from `v1` to `v2`**:
 
-Rather than relying on JdeRobot's `HAL` abstraction wrapper, both implementations communicate directly with the **Aerostack2** simulation interfaces under the `/drone` namespace, following the official ROS 2 guidelines from the [JdeRobot Robotics Academy Rescue People documentation](https://jderobot.github.io/RoboticsAcademy/exercises/Drones/rescue_people).
+- [1. Moving from HAL to Direct ROS 2 / Aerostack2](#1-moving-from-hal-to-direct-ros-2--aerostack2)
+- [2. Iterative Development Process (`v1` → `v2`)](#2-iterative-development-process-v1--v2)
+  - [2.1 `v1` — Compact ROS 2 Prototype (`Ro2_implementation.py`)](#21-v1--compact-ros-2-prototype-ro2_implementationpy)
+  - [2.2 `v2` — Dual Localization & Precision Landing (`Ro2_implementation_v2.py`)](#22-v2--dual-localization--precision-landing-ro2_implementation_v2py)
+- [3. Simulation Results & Comparison](#3-simulation-results--comparison)
 
 ---
 
-## 1. How the Code Works (Simple Overview)
+## 1. Moving from HAL to Direct ROS 2 / Aerostack2
 
-To keep the architecture straightforward and reliable, the entire mission runs inside a single ROS 2 node (`RescuePeopleDirectNode`) driven by a 30 Hz timer (`control_loop`). As noted in the official documentation, importing `WebGUI` initializes `rclpy` internally and bridges the debug image topics to the browser panels.
+Instead of calling high-level `HAL` wrappers, the entire mission runs inside a single ROS 2 node (`RescuePeopleDirectNode`) driven by a 30 Hz timer (`control_loop`), while importing `WebGUI` initializes `rclpy` internally and bridges the debug image topics to the browser panels.
 
-Instead of high-level `HAL` calls, the node interacts directly with standard ROS 2 topics, services, and `TF2` transforms:
+### ROS 2 / Aerostack2 Interfaces Used
 
-| Task | ROS 2 / Aerostack2 Interface | Message / Service Type | Purpose |
+| Task | ROS 2 / Aerostack2 Interface | Message / Service Type | Role in Mission |
 | :--- | :--- | :--- | :--- |
 | **Read Drone Position** | `/drone/self_localization/pose` & `/tf` fallback | `PoseStamped` / `tf2_ros` | Reads local ENU coordinates `(cx, cy, cz)` and heading `yaw` at 30 Hz. |
 | **Monitor Velocity** | `/drone/self_localization/twist` | `geometry_msgs/msg/TwistStamped` | Monitors vertical velocity telemetry from the state estimator (`v2`). |
 | **Arm & Takeoff / Land** | `/drone/set_arming_state`, `/drone/set_offboard_mode`, `/drone/platform/state_machine_event` | `SetBool` / `SetPlatformStateMachineEvent` | Arms motors, enables offboard mode, and triggers `ARM`, `TAKE_OFF`, `TOOK_OFF`, `LAND`, and `LANDED`. |
 | **Switch Control Mode** | `/drone/controller/set_control_mode` | `SetControlMode` | Toggles Aerostack2 between `POSITION` mode (takeoff & landing) and `SPEED` mode (transit & spiral). |
-| **Move by Position** | `/drone/motion_reference/pose` | `geometry_msgs/msg/PoseStamped` | Holds a fixed target coordinate during takeoff, boat alignment, and final touchdown. |
-| **Move by Velocity** | `/drone/motion_reference/twist` | `geometry_msgs/msg/TwistStamped` | Commands smooth ENU velocities during transit and the outward spiral search. |
-| **Platform Status** | `/drone/platform/info` | `as2_msgs/msg/PlatformInfo` | Verifies arming, offboard status, active control mode, and flight state. |
+| **Move by Position** | `/drone/motion_reference/pose` | `geometry_msgs/msg/PoseStamped` | Holds target coordinates during takeoff, boat alignment, and final touchdown. |
+| **Move by Velocity** | `/drone/motion_reference/twist` | `geometry_msgs/msg/TwistStamped` | Commands smooth ENU velocities during transit (`5.5 m/s`), spiral (`2.8 m/s`), and return (`2.8 m/s`). |
+| **Platform Status** | `/drone/platform/info` | `as2_msgs/msg/PlatformInfo` | Verifies arming, offboard state, active control mode, and flight state. |
 | **Ventral Camera** | `/drone/ventral_cam/image_raw` | `sensor_msgs/msg/Image` | Converts downward camera frames to OpenCV BGR images via `CvBridge`. |
-| **WebGUI Panels** | `/webgui/image_debug_right` & `/webgui/image_debug_left` | `sensor_msgs/msg/Image` | Streams the annotated color feed (right) and processed grayscale feed (left) to the browser. |
+| **WebGUI Panels** | `/webgui/image_debug_right` & `/webgui/image_debug_left` | `sensor_msgs/msg/Image` | Streams annotated RGB detections (right) and processed grayscale frames (left). |
+
+### 8-State Mission Flow
+
+1. **`WAIT_CONNECTION`:** Waits for `/drone/platform/info` and valid localization, records the boat deck origin `(start_x, start_y, start_z)`, and computes `(center_x, center_y)`.
+2. **`TAKEOFF`:** Arms the drone, enables offboard mode, and triggers `ARM` → `TAKE_OFF` → `TOOK_OFF` while climbing 4.0 m above the deck.
+3. **`GO_TO_ZONE`:** Switches to `SPEED` mode (`LOCAL_ENU_FRAME`) and transits at `5.5 m/s`, braking smoothly within `TRANSIT_TOLERANCE = 0.7 m`.
+4. **`SPIRAL`:** Sweeps the outward `2.8 m` Archimedean spiral (`15°` steps starting at `180°`, lookahead `1.15 m`) at `2.8 m/s` while scanning frames across 8 rotations.
+5. **`RETURN`:** After finding 6 survivors (or exceeding `20.0 m` radius), flies back to `(start_x, start_y)` at `2.8 m/s` with early deceleration.
+6. **`ALIGN_BOAT`:** Within `3.0 m` (`ALIGN_HANDOFF_DIST`), switches back to `POSITION` mode and holds `(start_x, start_y)` within `0.65 m` (`LAND_TOLERANCE`) for 20 ticks (~0.67 s).
+7. **`LANDING`:** Triggers `LAND`, commands vertical descent (`start_z - 0.10 m`), and on touchdown (`cz <= start_z + 0.20 m`) sends `LANDED` and disarms.
+8. **`FINISHED`:** Prints the final rescue report with GPS and local ENU coordinates for all 6 survivors.
 
 ---
 
-## 2. Evolution from `Ro2_implementation.py` (`v1`) to `Ro2_implementation_v2.py` (`v2`)
+## 2. Iterative Development Process (`v1` → `v2`)
 
-The final solution (`v2`) was built by evolving the initial compact prototype (`v1`) into a cleaner, faster, and more resilient implementation:
+### 2.1 `v1` — Compact ROS 2 Prototype (`Ro2_implementation.py`)
 
-- **Dual Localization Pipeline (`/drone/self_localization/pose` + `TF2` Fallback):** `Ro2_implementation.py` (`v1`) relied solely on `TF2` lookups (`_update_tf_pose`) across three hardcoded frame pairs. `Ro2_implementation_v2.py` (`v2`) subscribes directly to `/drone/self_localization/pose` and `/drone/self_localization/twist` as primary localization sources, while keeping a continuous four-pair `TF2` lookup (`read_tf_pose`) as an automatic fallback whenever the pose topic is inactive.
-- **Modular Helper Functions & Explicit Constants:** Inline one-liners, chained ternary operators, and hardcoded magic numbers (such as `2, 1, 1` and `3, 2, 1` for controller modes in `v1`) were replaced in `v2` with dedicated helper functions (`quaternion_to_yaw`, `rotate_img`, `dist_2d`, `compute_enu_twist`), clean service wrappers (`call_set_bool`, `call_sm_event`, `set_controller_mode`), and explicit `ControlMode` attributes.
-- **Generalized Yaw Quaternion Computation in `publish_pose()`:** Unlike `v1`—which hardcoded `orientation.w = 1.0`—`publish_pose()` in `v2` computes the exact quaternion components (`qz = sin(yaw / 2)`, `qw = cos(yaw / 2)`) for any target heading. Combined with lower-latency pose updates from `/drone/self_localization/pose`, this prevents hover oscillation during `ALIGN_BOAT` and cuts overall mission time nearly in half.
-- **Synchronized Console & ROS 2 Logging (`log()`) & Error Guards:** `v2` adds a unified `log()` method that outputs status messages simultaneously to `stdout` (visible in the Unibotics web console) and `/rosout`, reporting every mission milestone (`[INIT]`, `[NAV]`, `[SEARCH]`, `[DETECTION]`, `[RETURN]`, `[ALIGN]`, `[LAND]`) alongside periodic 1.5 s position updates, `try/except` image conversion protection, and a `TOOK_OFF` transition safeguard in `GO_TO_ZONE`.
+**Code:** [`Ro2_implementation.py`](./code_Drone/Ro2_implementation/Ro2_implementation.py)
 
----
+The first native ROS 2 prototype ported the `HAL v3` mission logic onto Aerostack2 topics and services in a compact script using:
+- **TF2-only localization** (`_update_tf_pose`) polling three hardcoded frame pairs.
+- Compact inline helpers and raw integer codes (`2, 1, 1` and `3, 2, 1`) for controller mode service calls.
+- Fixed `orientation.w = 1.0` when publishing `PoseStamped` targets.
 
-## 3. Step-by-Step Mission Flow
+**Outcome & Issues Observed:**
+`v1` successfully located all **6/6 unique survivors** with zero duplicates in `05 min 12.28 s` simulated time (`14 min 44.30 s` wall-clock time at `31.85%` RTF). However, two clear weaknesses appeared:
+1. Relying solely on `TF2` lookups introduced higher localization latency and slower convergence during transit and alignment.
+2. Hardcoding `orientation.w = 1.0` in `publish_pose()` caused hover drift during `ALIGN_BOAT`, leading the drone to touch down in the water right beside the safety boat hull instead of on the green deck.
 
-Inside the 30 Hz control loop (`control_loop`), the drone updates its localization, processes the latest ventral image, and progresses through an **8-state machine**:
+![ROS 2 v1 Execution](./assets/Ro2_v1.png)
 
-1. **`WAIT_CONNECTION`:** Waits for `/drone/platform/info` and pose localization (`pose` topic or `TF2`), records the boat deck starting position `(start_x, start_y, start_z)`, and computes the search zone center `(center_x, center_y)`.
-2. **`TAKEOFF`:** Arms the drone, enables offboard mode, and sends `ARM` → `TAKE_OFF` → `TOOK_OFF` events while climbing to 4.0 m above the boat deck.
-3. **`GO_TO_ZONE`:** Switches to velocity control (`SPEED` in `LOCAL_ENU_FRAME`) and flies toward the search center at 5.5 m/s, braking smoothly on arrival (`TRANSIT_TOLERANCE = 0.7 m`).
-4. **`SPIRAL`:** Sweeps the water along an outward **Archimedean Spiral** (2.8 m loop spacing, starting at 180°, 15° angular step, lookahead `SPIRAL_TOLERANCE = 1.15 m`) at a steady 2.8 m/s. Each frame is evaluated with OpenCV's Haar Cascade across 8 angles (`0°, 90°, 180°, 270°, 45°, 135°, 225°, 315°`).
-5. **`RETURN`:** Once all 6 survivors are found (or radius exceeds 20.0 m), flies back toward `(start_x, start_y)` at 2.8 m/s, decelerating early to prevent overshooting the boat.
-6. **`ALIGN_BOAT`:** Within 3.0 m of the boat (`ALIGN_HANDOFF_DIST`), switches back to `POSITION` control and holds `(start_x, start_y)` until centered within 0.65 m (`LAND_TOLERANCE`) for ~0.67 s (20 ticks).
-7. **`LANDING`:** Sends the `LAND` event while commanding a vertical descent onto the deck (`start_z - 0.10 m`). Upon touchdown (`cz <= start_z + 0.20 m`), sends `LANDED` and disarms the motors.
-8. **`FINISHED`:** Prints the final rescue report with the GPS and local ENU coordinates of all 6 survivors.
+*Figure 1: `v1` (`Ro2_implementation.py`) mission completion locating all 6/6 survivors in `05:12.28` simulated time (`14:44.30` real time at `31.85%` RTF), touching down in the water just next to the safety boat.*
 
 ---
 
-## 4. Coordinate Conversions & Camera Projection
+### 2.2 `v2` — Dual Localization & Precision Landing (`Ro2_implementation_v2.py`)
 
-### GPS to Local ENU Coordinates
+**Code:** [`Ro2_implementation_v2.py`](./code_Drone/Ro2_implementation_v2/Ro2_implementation_v2.py)
 
-Using local flat-earth scale factors at the safety boat's latitude (`M_PER_LAT = 111132.9 m/deg` and `M_PER_LON = 111319.5 * cos(BOAT_LAT) m/deg`), the survivors' GPS target is converted into local meters relative to the boat:
+To eliminate the touchdown offset and cut mission time, I refactored `v1` into `v2` with four targeted improvements:
 
-$$
-X_{\text{center}} = X_{\text{start}} + (\text{lon}_{\text{surv}} - \text{lon}_{\text{boat}}) \cdot M_{\text{lon}}, \quad Y_{\text{center}} = Y_{\text{start}} + (\text{lat}_{\text{surv}} - \text{lat}_{\text{boat}}) \cdot M_{\text{lat}}
-$$
+1. **Dual Localization Pipeline (`/drone/self_localization/pose` + `TF2` Fallback):** Subscribed directly to `/drone/self_localization/pose` and `/drone/self_localization/twist` as the primary low-latency pose source, while keeping a continuous four-pair `TF2` lookup (`read_tf_pose`) as an automatic fallback if the pose topic stops updating.
+2. **Exact Quaternion Yaw Alignment in `publish_pose()`:** Replaced hardcoded `orientation.w = 1.0` with exact quaternion components (`qz = sin(yaw / 2)`, `qw = cos(yaw / 2)`) alongside yaw extraction from incoming pose quaternions. Combined with lower-latency pose updates, this stopped hover oscillation during `ALIGN_BOAT` and cut total flight time nearly in half.
+3. **Modular Helpers & Explicit Aerostack2 Constants:** Replaced inline one-liners and magic numbers (`2, 1, 1` / `3, 2, 1`) with dedicated helper functions (`quaternion_to_yaw`, `rotate_img`, `dist_2d`, `compute_enu_twist`), clean service wrappers (`call_set_bool`, `call_sm_event`, `set_controller_mode`), and explicit `ControlMode` attributes.
+4. **Synchronized Console + ROS 2 Logging & Safeguards:** Added a unified `log()` method printing simultaneously to `stdout` (Unibotics web console) and `/rosout` across all mission milestones (`[INIT]`, `[NAV]`, `[SEARCH]`, `[DETECTION]`, `[RETURN]`, `[ALIGN]`, `[LAND]`) with 1.5 s periodic position updates, `try/except` image conversion guards, and a `TOOK_OFF` transition safeguard in `GO_TO_ZONE`.
 
-### Orientation & Survivor Ground Projection
+**Outcome:** `v2` located all **6/6 unique survivors** in **`02 min 35.44 s` simulated time** (**`07 min 40.51 s` wall-clock time** at `31.31%` RTF) and landed squarely on the center of the safety boat's green landing pad.
 
-The drone's yaw angle is extracted from its orientation quaternion `(qx, qy, qz, qw)`:
+![ROS 2 v2 Face Detection in Flight](./assets/Ro2_v2_detection.jpg)
 
-$$
-\psi = \text{atan2}\big(2(q_w q_z + q_x q_y),\; 1 - 2(q_y^2 + q_z^2)\big)
-$$
+*Figure 2: `v2` (`Ro2_implementation_v2.py`) during the spiral search (`SPIRAL (ROS2) | Found: 2/6` at `00:21.18` sim time), showing the green face detection box, grayscale inspection panel, and synchronized `[DETECTION]` console logs.*
 
-When a face is detected within the central 84% of the ventral frame, its unrotated pixel offset from the image center is projected onto the water surface using the calibrated field-of-view scale (`CAMERA_FOV_SCALE = 1.65`):
+![ROS 2 v2 Centered Deck Landing](./assets/Ro2_v2.png)
 
-$$
-s_{\text{px}} = \frac{\max(Z_c, 1.0) \cdot s_{\text{FOV}}}{W_{\text{img}}}
-$$
+*Figure 3: `v2` mission completion (`FINISHED (ROS2) | Found: 6/6`), finishing in `02:35.44` simulated time (`07:40.51` real time at `31.31%` RTF) with a centered touchdown on the safety boat's green deck.*
 
-$$
-X_{\text{face}} = X_c - \Delta v \cdot s_{\text{px}}, \quad Y_{\text{face}} = Y_c - \Delta u \cdot s_{\text{px}}
-$$
-
-Detections separated by at least `DUPLICATE_RADIUS = 3.2 m` from previously recorded victims are stored and converted back to GPS coordinates.
+- **Full Execution Video (Best Overall Time — ROS 2 `v2`):** [Watch Mission Recording on Google Drive](https://drive.google.com/file/d/14fDceg9GdwtGD1c1nAIPiJrwfNy9VBzK/view?usp=sharing)
 
 ---
 
-## 5. Simulation Results & Visual Comparison
-
-Both versions locate **6/6 unique survivors** with consistent GPS/ENU coordinates, while `v2` cuts mission duration nearly in half and achieves a dead-center touchdown on the safety boat's deck:
+## 3. Simulation Results & Comparison
 
 | Metric | `v1`: `Ro2_implementation.py` | `v2`: `Ro2_implementation_v2.py` |
 | :--- | :--- | :--- |
 | **Survivors Detected** | `6 / 6` (zero duplicates) | `6 / 6` (zero duplicates) |
-| **Simulated Flight Time** | `05 min 12.28 s` (`78,070` iterations) | `02 min 35.44 s` (`38,859` iterations) |
-| **Wall-Clock Time** | `14 min 44.30 s` (@ `31.85%` RTF) | `07 min 40.51 s` (@ `31.31%` RTF) |
-| **Touchdown Precision** | Lands slightly beside the boat hull | Lands centered on the boat's green deck |
+| **Simulated Flight Time** | `05 min 12.28 s` (`78,070` iterations) | **`02 min 35.44 s`** (`38,859` iterations) |
+| **Wall-Clock Time** | `14 min 44.30 s` (@ `31.85%` RTF) | **`07 min 40.51 s`** (@ `31.31%` RTF) |
+| **Touchdown Precision** | Lands in water beside the boat hull | Lands centered on the boat's green deck |
 
-> **Comparison with HAL Implementation:** Compared against the fastest HAL-based solution (`HAL_implementation_high_speed.py`, which completed the mission in ~10 min wall-clock / ~3.3 min simulated time at 32–34% RTF), communicating directly with Aerostack2 in ROS 2 `v2` reduced execution time further to **7 min 40.51 s wall-clock (2 min 35.44 s simulated time)** even at a slightly lower RTF (`31.31%`), eliminating wrapper overhead while maintaining centered deck landings.
-
-### Version 1 (`Ro2_implementation.py` Execution)
-
-In `v1`, the drone locates all 6 survivors in 5 min 12 s of simulated time (14 min 44 s real time at 31.85% RTF), touching down in the water just next to the safety boat:
-
-![ROS 2 v1 Execution](./assets/Ro2_v1.png)
-
-*Figure 1: Mission completion using `Ro2_implementation.py` (`v1`), locating all 6/6 survivors in 05:12.28 of simulated time (`31.85%` RTF) with a slight lateral offset on touchdown.*
-
-### Version 2 (`Ro2_implementation_v2.py` Execution)
-
-In `v2`, the improved localization and quaternion-aligned `ALIGN_BOAT` handoff complete the entire mission in **2 min 35 s of simulated time** (7 min 40 s real time at 31.31% RTF) and land the drone squarely on the center of the boat's landing pad:
-
-- **Full Execution Video (Best Time - ROS 2 `v2`):** [Watch Mission Recording on Google Drive](https://drive.google.com/file/d/14fDceg9GdwtGD1c1nAIPiJrwfNy9VBzK/view?usp=sharing)
-
-![ROS 2 v2 Execution](./assets/Ro2_v2.png)
-
-*Figure 2: Mission completion using `Ro2_implementation_v2.py` (`v2`), locating all 6/6 survivors in 02:35.44 of simulated time (`31.31%` RTF) and landing centered on the safety boat's green deck.*
+> **Comparison with HAL Implementation:** Compared against the fastest HAL solution (`HAL_implementation_high_speed.py`, ~10 min wall-clock / ~3.3 min simulated time at 32–34% RTF), communicating directly with Aerostack2 in ROS 2 `v2` reduced execution time further to **7 min 40.51 s wall-clock (2 min 35.44 s simulated time)** even at a slightly lower RTF (`31.31%`), eliminating wrapper overhead while maintaining centered deck landings.

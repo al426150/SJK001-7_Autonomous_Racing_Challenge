@@ -1,20 +1,14 @@
 # Autonomous Drone Challenge: Rescue People
 
-**Course ID / Project:** SJK001-7
-
-**Drone Source Code:** [code_Drone](./code_Drone/).
+**Course ID / Project:** SJK001-7  
+**Drone Source Code:** [`code_Drone`](./code_Drone/)
 
 ## Prerequisites and Setup
 
-Before executing the solution, several setup steps were required to configure the development environment:
-
-1. **Unibotics Account:** Created an account on [Unibotics](https://unibotics.org), the platform hosting the virtual robotics simulation environment (JdeRobot Robotics Academy).
-
-2. **Browser Permissions:** Following the course instructions, configured Google Chrome to **allow insecure content** for `unibotics.org`. This permission is required for the web interface to display the Docker container's console and the simulation viewer.
+1. **Unibotics Account:** Created an account on [Unibotics](https://unibotics.org), the platform hosting the JdeRobot Robotics Academy simulation environment.
+2. **Browser Permissions:** Configured Google Chrome to **allow insecure content** for `unibotics.org` so the web interface could display the Docker container console and simulation viewer.
 
 ### Running the Docker Backend
-
-On a personal computer, the simulation environment can be deployed locally using the official JdeRobot Docker backend image.
 
 Pull the latest robotics backend image:
 
@@ -22,22 +16,24 @@ Pull the latest robotics backend image:
 docker pull jderobot/robotics-backend:latest
 ```
 
-Launch the container and expose the necessary ports for the web GUI and simulation communication (CPU-only):
+Launch the container (CPU-only):
 
 ```bash
 docker run --rm -it -p 6080-6090:6080-6090 -p 7163:7163 jderobot/robotics-backend:latest
 ```
 
-Alternatively, launch the container with hardware graphic acceleration enabled:
+Alternatively, launch with hardware graphic acceleration enabled:
 
 ```bash
 docker run --rm -it --device /dev/dri \
   -p 6080-6090:6080-6090 -p 7163:7163 jderobot/robotics-backend:latest
 ```
 
+---
+
 ## Problem Overview
 
-The goal of this practice is to implement the autonomous navigation and perception logic that allows a quadrotor to search for, recognize the faces of, and save the locations of lost survivors at sea in order to enable a subsequent rescue maneuver.
+The goal of this practice is to implement the autonomous navigation and perception logic that allows a quadrotor to take off from a safety boat, search for floating survivors at sea, detect their faces, record their deduplicated coordinates, and return safely to land on the boat deck.
 
 ![Virtual Simulation Environment](./assets/environment.png)
 
@@ -45,28 +41,29 @@ The goal of this practice is to implement the autonomous navigation and percepti
 
 ### Operational Context & Requirements
 
-* **Reference Coordinates:** The drone takes off from a safety boat located at `40°16'48.2" N, 3°49'03.5" W`, while the survivors are known to be in the vicinity of `40°16'47.23" N, 3°49'01.78" W`.
+- **Reference Coordinates:** The safety boat is located at `40°16'48.2" N, 3°49'03.5" W`, and the survivors are located around `40°16'47.23" N, 3°49'01.78" W`.
+- **Execution Feedback:** The program must print clear status messages in the terminal throughout the mission (takeoff, transit, spiral search, victim detection, return, and landing).
+- **Final Output:** Once the search finishes, the system must display a clean, deduplicated list of the detected victims' locations in understandable coordinates (GPS and local metric ENU).
 
-* **Execution Feedback:** The program must output descriptive status messages in the terminal throughout execution so the operator can monitor the drone's current state (takeoff, transit, spiral search, victim detection, and return/landing) at any given moment.
+---
 
-* **Final Output:** Upon completing the search, the system must display a clean, deduplicated list of the detected victims' locations in understandable coordinates.
+## Solution & Development Progression
 
-## Solution Overview
+To solve the mission, the system combines four stages: **GPS-to-Local ENU conversion**, an **outward Archimedean spiral search**, **multi-angle OpenCV Haar Cascade face detection**, and **water-surface projection with deduplication**.
 
-To achieve the mission objectives, the autonomous system was structured around four core stages:
+Development progressed iteratively across five versions—first using JdeRobot's `HAL` abstraction to solve perception, deduplication, and flight speed, and then migrating directly to native **ROS 2 (`rclpy`) + Aerostack2** to remove wrapper overhead:
 
-1. **Coordinate Frame Transformation (GPS** $\rightarrow$ **Local ENU):** Since the drone control API operates in local metric coordinates relative to its takeoff point (East $+X$, North $+Y$, Up $+Z$) rather than global GPS coordinates, both the safety boat and target search coordinates are converted into a local tangent-plane metric frame to compute the exact relative displacement vector to the search zone.
-
-2. **Systematic Area Coverage (Archimedean Spiral):** Once positioned at the estimated midpoint of the survivors' area, the drone executes a tight outward Archimedean spiral trajectory ($r = a + b\theta$) using position commands (`set_cmd_pos`) with small angular increments to guarantee thorough visual coverage without gaps.
-
-3. **Computer Vision & Face Detection:** Images captured from the drone's ventral camera are processed in real time using OpenCV's Haar Cascade classifier (`haarcascade_frontalface_default.xml`). Because survivors floating in the water may appear at arbitrary orientations relative to the drone's heading, frames are evaluated across multiple rotation angles, and visual bounding boxes are streamed to the WebGUI for live debugging.
-
-4. **Ground Projection, Deduplication & Reporting:** Whenever a face is detected, its pixel offset is projected onto the water surface to obtain its physical coordinate and filtered against previously saved positions to avoid duplicate entries for the same person. Finally, the list of rescued coordinates is printed to the terminal.
+| Stage | Architecture & Script | Detected | Sim Time | Wall-Clock Time | Key Process Milestone |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **HAL `v1`** | [`code_ver_repeatedFaces.py`](./code_Drone/code_ver_repeatedFaces/code_ver_repeatedFaces.py) | ≥ 5/6 *(duplicates)* | — | — | Baseline position control; logged drone center (`2.5 m`), causing duplicate face counts. |
+| **HAL `v2`** | [`HAL_implementation_slow_speed.py`](./code_Drone/HAL_implementation_slow_speed/HAL_implementation_slow_speed.py) | **6 / 6** | `~8.9 min` | `~27 min` | Added pixel-to-water projection, 84% frame filter, and tighter `2.2 m` spiral; eliminated duplicates. |
+| **HAL `v3`** | [`HAL_implementation_high_speed.py`](./code_Drone/HAL_implementation_high_speed/HAL_implementation_high_speed.py) | **6 / 6** | `~3.3 min` | `~10 min` | Switched to hybrid velocity control (`set_cmd_vel`), lookahead spiral, and `ALIGN_BOAT` landing (~2.7× faster). |
+| **ROS 2 `v1`** | [`Ro2_implementation.py`](./code_Drone/Ro2_implementation/Ro2_implementation.py) | **6 / 6** | `05:12.28` | `14:44.30` | First direct ROS 2 + Aerostack2 prototype (`TF2`-only localization); landed slightly beside the boat. |
+| **ROS 2 `v2`** | [`Ro2_implementation_v2.py`](./code_Drone/Ro2_implementation_v2/Ro2_implementation_v2.py) | **6 / 6** | **`02:35.44`** | **`07:40.51`** | Added `/drone/self_localization/pose` + `TF2` fallback, full yaw quaternion alignment, and unified logging; fastest run and centered deck landing. |
 
 ### Documentation Structure
 
-For this project, two different communication architectures are implemented and documented separately:
+Both communication architectures are documented in detail separately:
 
-* [**HAL-Based Implementation**](./hal_implementation.md)**:** Solution built on top of JdeRobot's Hardware Abstraction Layer (`HAL` and `WebGUI` APIs), detailing the kinematic spiral equations, coordinate conversion math, and vision pipeline.
-
-* [**ROS 2-Direct Implementation**](./Ro2_implementation.md)**:** Solution communicating directly with the Aerostack2 simulation stack via native ROS 2 topics, services, and `rclpy` execution loops.
+- [**HAL-Based Implementation**](./hal_implementation.md): Step-by-step progression across `v1`, `v2`, and `v3` built on JdeRobot's `HAL` and `WebGUI` APIs, including screenshots and execution videos.
+- [**ROS 2-Direct Implementation**](./Ro2_implementation.md): Step-by-step migration and refinement across `v1` and `v2` communicating directly with Aerostack2 via native ROS 2 topics, services, and `rclpy`.
