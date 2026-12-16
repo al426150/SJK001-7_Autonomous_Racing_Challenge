@@ -67,6 +67,8 @@ All three controllers share the same OpenCV perception pipeline inside the main 
 
 **Code:** [`code_P_Controller.py`](./code_Controllers/code_P_Controller/code_P_Controller.py)
 
+A **Proportional (P) controller** adjusts the vehicle's steering angular velocity directly in proportion to the current horizontal tracking error (`w = Kp * err`). It provides a straightforward baseline to keep the car centered on the red line, reacting solely to the instantaneous offset without anticipating how fast the error is changing.
+
 ### Process Followed
 
 1. **Baseline Validation (`1.0 m/s`):** Starting from the virtual classroom reference code, I first validated the HSV red mask and centroid calculation at a constant `setV = 1.0 m/s` with `setW = 0.010 * err`. The car completed the circuit reliably in `816 s`, confirming that line detection worked end to end.
@@ -101,6 +103,8 @@ All three controllers share the same OpenCV perception pipeline inside the main 
 ## 2. Proportional-Derivative (PD) Controller
 
 **Code:** [`code_PD_Controller.py`](./code_Controllers/code_PD_Controller/code_PD_Controller.py)
+
+A **Proportional-Derivative (PD) controller** extends the P controller with a derivative term (`Kd * d_err`) that measures how quickly the tracking error changes between consecutive frames. This acts as damping against abrupt steering movements, smoothing out oscillations and allowing higher speeds into turns.
 
 ### Process Followed
 
@@ -138,6 +142,8 @@ All three controllers share the same OpenCV perception pipeline inside the main 
 ## 3. Proportional-Integral-Derivative (PID) Controller
 
 **Code:** [`code_PID__Controller.py`](./code_Controllers/code_PID__Controller/code_PID__Controller.py)
+
+A **Proportional-Integral-Derivative (PID) controller** adds an integral term (`Ki * integral`) that accumulates past tracking errors over time to correct persistent deviations, particularly during long curves. To avoid *integral windup* (oversteering when exiting prolonged turns), the accumulated error is clamped within `[-1000, 1000]`.
 
 ### Process Followed
 
