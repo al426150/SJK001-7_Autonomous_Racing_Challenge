@@ -15,7 +15,7 @@ while True:
     red_mask = cv2.inRange(hsv, (0,125,125), (30, 255, 255))
 
     # Calculate image moments to determine the centroid of the line
-    contours, hierarchy = cv2.findContours(red_mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    # contours, hierarchy = cv2.findContours(red_mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
 
     # M = cv2.moments(contours[0])
     # Calculate geometric moments of the binary mask to locate the center of mass
