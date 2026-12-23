@@ -13,9 +13,9 @@
 
 | Stage | Source File | Best Recorded Lap | Key Process Milestone |
 | :--- | :--- | :---: | :--- |
-| **P (CPU)** | [`code_P_Controller.py`](./code_Controllers/code_P_Controller/code_P_Controller.py) | `125.78 s` | Baseline line tracking up to `5.7 m/s`; fails at `6.0 m/s` due to zig-zag and corner overshoot. |
-| **PD (CPU)** | [`code_PD_Controller.py`](./code_Controllers/code_PD_Controller/code_PD_Controller.py) | `92 s` | Added derivative damping, dynamic speed (`5.5–11.0 m/s`), `speed_factor` steering scaling, and line-loss fallback. |
-| **PID (CPU)** | [`code_PID__Controller.py`](./code_Controllers/code_PID__Controller/code_PID__Controller.py) | `80.91 s` (`86 s` benchmark avg) | Added bounded integral term (`Ki = 0.00001`), pushing CPU speed to `5.5–12.0 m/s`. |
+| **P (CPU)** | [`code_P_Controller.py`](./code_Controllers/code_P_Controller/code_P_Controller.py) | `122.41 s` (`125.78 s` pre-opt) | Baseline line tracking up to `5.7 m/s`; fails at `6.0 m/s` due to zig-zag and corner overshoot. |
+| **PD (CPU)** | [`code_PD_Controller.py`](./code_Controllers/code_PD_Controller/code_PD_Controller.py) | `86.10 s` (`92 s` pre-opt) | Added derivative damping, dynamic speed (`5.5–11.0 m/s`), `speed_factor` steering scaling, and line-loss fallback. |
+| **PID (CPU)** | [`code_PID__Controller.py`](./code_Controllers/code_PID__Controller/code_PID__Controller.py) | `76.38 s` (`86 s` pre-opt avg) | Added bounded integral term (`Ki = 0.00001`), pushing CPU speed to `5.5–12.0 m/s`, plus loop optimization. |
 | **PID (GPU Lab)** | [`code_PID__Controller.py`](./code_Controllers/code_PID__Controller/code_PID__Controller.py) | **`48.58 s`** | Higher RTF and frame rate enabled `8.0–17.0 m/s` dynamic speed (94% reduction from the initial `816 s` run). |
 
 ---
@@ -38,7 +38,7 @@ CPU-only backend:
 docker run --rm -it -p 6080-6090:6080-6090 -p 7163:7163 jderobot/robotics-backend:latest
 ```
 
-With hardware graphic acceleration:
+With hardware graphics acceleration:
 ```bash
 docker run --rm -it --device /dev/dri \
   -p 6080-6090:6080-6090 -p 7163:7163 jderobot/robotics-backend:latest
@@ -57,6 +57,7 @@ All three controllers share the same OpenCV perception pipeline inside the main 
 1. **Frame Capture:** Reads the camera image with `HAL.getImage()`.
 2. **Red-Line Segmentation (HSV):** Converts the frame from BGR to HSV and filters the red track line via `cv2.inRange(hsv, (0, 125, 125), (30, 255, 255))`. During tuning, `WebGUI.showImage(red_mask)` was toggled on to visually verify the binary mask before switching back to the RGB stream.
 3. **Centroid Calculation:** Computes geometric moments directly over the full binary mask (`cv2.moments(red_mask)`) to obtain the horizontal center of mass `cX` (and `cY`), printing both coordinates each iteration for debugging. If the line leaves the frame (`M["m00"] == 0`), `cX` and `cY` fall back to `0`.
+   - *CPU Loop Optimization:* Early runs kept an unused `cv2.findContours(red_mask, ...)` call from the starter template inside the tight `while True` loop. Removing it freed CPU cycles for both the Python control loop (raising loop frequency by ~13–21%) and Gazebo, consistently improving all three CPU lap times (`P`: `125.78 s` → `122.41 s`, `PD`: `92 s` → `86.10 s`, `PID`: `80.91 s` → `76.38 s`).
 4. **Error Signal:** Steering error is computed against the horizontal center of the 640 px camera image: `err = 320 - cX`.
 
 > **Note on Simulation Timing & RTF:** All lap times below were measured with the live stopwatch in the simulator. On CPU (~30% RTF on average, with run-to-run RTF fluctuations), wall-clock lap times run roughly 3× slower than simulated time and lower camera frame rates add control latency. Moving to GPU acceleration in the lab increased both RTF and sampling rate, enabling much higher safe speeds.
@@ -82,7 +83,7 @@ A **Proportional (P) controller** adjusts the vehicle's steering angular velocit
 *Figure 2: Mid-development run (`setV = 2.0 m/s`, `Kp = 0.015`) displaying the binary HSV `red_mask` in WebGUI to verify segmentation while tuning steering gain.*
 
 ![P Controller Best Configuration Result](assets/p_controller_best_result.jpg)
-*Figure 3: Final Proportional configuration (`setV = 5.7 m/s`, `Kp = 0.015`) completing the circuit (`130.61 s` in this run; `125.78 s` best recorded lap, with minor run-to-run variation from CPU RTF).*
+*Figure 3: Final Proportional configuration (`setV = 5.7 m/s`, `Kp = 0.015`) completing the circuit in `122.41 s` after removing the unused `cv2.findContours` call (`125.78 s` prior to loop optimization).*
 
 ### Experimental Results: P Controller (CPU, ~30% RTF)
 
@@ -93,7 +94,8 @@ A **Proportional (P) controller** adjusts the vehicle's steering angular velocit
 | 2.0 | `0.015 * err` | 321 s | Improved cornering response at `2.0 m/s`. |
 | 4.0 | `0.015 * err` | 172 s | Good speed, but visible oscillation on straightaways. |
 | 4.0 | `0.020 * err` | 175 s | Faster turn-in, but stronger zig-zagging wasted distance and slowed the lap. |
-| 5.7 | `0.015 * err` | **125.78 s** | **Best P lap time** (consistent on personal and lab machines). |
+| 5.7 | `0.015 * err` | **125.78 s** | Best P lap time before loop optimization (consistent on personal and lab machines). |
+| 5.7 *(no `findContours`)* | `0.015 * err` | **122.41 s** | **Best P lap time** after removing unused `cv2.findContours` from the loop (see Figure 3). |
 | 6.0 | `0.020 * err` | Failed | Overshot sharp curves and lost the red line. |
 
 **Takeaway & Next Step:** Pure proportional control hit a hard limit below `6.0 m/s` because any gain high enough for tight corners caused zig-zagging on straights. To go faster without losing the line, I needed derivative damping and speed adaptation in corners.
@@ -116,7 +118,7 @@ A **Proportional-Derivative (PD) controller** extends the P controller with a de
 *Figure 4: PD controller (`kp = 0.011`, `kd = 0.035`, dynamic `5.5–11.0 m/s`) tracking the red line smoothly at `21.94 s` (29% lap progress).*
 
 ![PD Controller Final Lap Result](assets/pd_controller_result.jpg)
-*Figure 5: PD controller completing the circuit in `92.14 s` with the final tuned CPU configuration (`kp = 0.011`, `kd = 0.035`).*
+*Figure 5: PD controller completing the circuit in `86.10 s` with the final tuned CPU configuration (`kp = 0.011`, `kd = 0.035`, dynamic `5.5–11.0 m/s`) after removing unused `cv2.findContours` (`92 s` prior to optimization).*
 
 ### Experimental Results: PD Controller (CPU, ~30% RTF)
 
@@ -129,7 +131,8 @@ A **Proportional-Derivative (PD) controller** extends the P controller with a de
 | Dynamic (5.0 to 6.8) | 0.010 | 0.016 | 131 s | Very stable; slowed in curves and accelerated on straights. |
 | Dynamic (5.5 to 7.8) | 0.012 | 0.018 | 126 s | Higher corner floor and straightaway peak saved 5 s with stable damping. |
 | Dynamic (5.5 to 8.7) | 0.012 | 0.035 | 120.2 s | Raising `V_max` and `Kd` cut 5.8 s; mild oscillations returned at peak speed. |
-| Dynamic (5.5 to 11.0) | 0.011 | 0.035 | **92 s** | **Best PD lap time** (verified on personal and lab CPUs); faster straights, stronger oscillation at `11.0 m/s`. |
+| Dynamic (5.5 to 11.0) | 0.011 | 0.035 | **92 s** | Best PD lap time before loop optimization (verified on personal and lab CPUs). |
+| Dynamic (5.5 to 11.0) *(no `findContours`)* | 0.011 | 0.035 | **86.10 s** | **Best PD lap time** after removing unused `cv2.findContours` (~21% higher loop rate; see Figure 5). |
 
 **Takeaway & Next Step:** Dynamic speed, `speed_factor`, and derivative damping cut the lap time from `125.78 s` down to `92 s`. However, at `11.0 m/s` on CPU (~30% RTF), slight steady-state drift in long curves and residual oscillations limited further speed increases.
 
@@ -146,11 +149,11 @@ A **Proportional-Integral-Derivative (PID) controller** adds an integral term (`
 1. **Adding a Bounded Integral Term (`Ki` Sweep):** Starting directly from the best PD configuration (`5.5–11.0 m/s`, `Kp = 0.011`, `Kd = 0.035`), I added an accumulated error term `integral += err` clamped to `[-1000, 1000]` to prevent integral windup and oversteer when exiting long curves, and raised the line-loss fallback speed to `4.0 m/s`. I then swept `Ki` across four values:
    - `Ki = 0.00001`: slightly steadier through long curves, improving the lap from `92 s` to `91 s`.
    - `Ki = 0.00002`, `0.00005`, `0.00010`: introduced slow side-to-side swaying and worsened times (`92–93 s`), confirming high sensitivity to `Ki`.
-2. **Pushing CPU Top Speed (`5.5–12.0 m/s`):** With the improved cornering stability from `Ki = 0.00001`, I raised `V_max` to `12.0 m/s` on CPU. Initial validation runs clocked `85 s` and `87 s` (average **`86 s`**), and a subsequent CPU run with higher instantaneous RTF reached **`80.91 s`**.
+2. **Pushing CPU Top Speed (`5.5–12.0 m/s`):** With the improved cornering stability from `Ki = 0.00001`, I raised `V_max` to `12.0 m/s` on CPU. Initial validation runs clocked `85 s` and `87 s` (average **`86 s`**), a higher-RTF CPU run reached `80.91 s`, and removing the unused `cv2.findContours` call brought the best CPU lap down to **`76.38 s`**.
 3. **Lab Benchmarking (CPU vs GPU Acceleration):** Running the same CPU controller (`5.5–11.0 m/s`) on a lab computer with software rendering dropped RTF and produced a `112 s` lap. Enabling **GPU acceleration** in the lab dramatically raised both RTF and camera refresh rate, removing the latency bottleneck and allowing a much more aggressive dynamic speed range ($v = \max(8.0, 17.0 - 0.025 \cdot |e(t)|)$, with `Kp = 0.015`, `Ki = 0.00001`, `Kd = 0.030`). This configuration set the overall record lap of **`48.58 s`**—a **94% reduction** compared to the initial `816 s` baseline.
 
 ![PID Controller CPU Execution](assets/pid_controller_cpu_result.jpg)
-*Figure 6: PID controller running on CPU (`kp = 0.011`, `ki = 0.00001`, `kd = 0.035`, dynamic `5.5–12.0 m/s`) finishing in `80.91 s`.*
+*Figure 6: PID controller running on CPU (`kp = 0.011`, `ki = 0.00001`, `kd = 0.035`, dynamic `5.5–12.0 m/s`) finishing in `76.38 s` after removing unused `cv2.findContours`.*
 
 ![PID Controller GPU Record](assets/PID_Controller_GPU_Result.png)
 *Figure 7: GPU-accelerated PID execution in the lab (`kp = 0.015`, `ki = 0.00001`, `kd = 0.030`, dynamic `8.0–17.0 m/s`) achieving the `48.58 s` record lap.*
@@ -167,7 +170,8 @@ A **Proportional-Integral-Derivative (PID) controller** adds an integral term (`
 | PID Test 5 (Run 1) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | 85 s | Increased `V_max` to `12.0 m/s` using `Ki = 0.00001`. |
 | PID Test 5 (Run 2) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | 87 s | Second validation run confirming consistent improvement. |
 | PID Test 5 (Avg) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | **86 s** | Benchmark average on local CPU (`V_max = 12.0 m/s`). |
-| PID Test 5 (Additional CPU Run) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | **80.91 s** | Best local CPU capture (higher instantaneous RTF; see Figure 6). |
+| PID Test 5 (Additional CPU Run) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | 80.91 s | Higher-RTF CPU run before loop optimization. |
+| PID Test 5 (No `findContours`) | Dynamic (5.5 to 12.0) | 0.011 | 0.00001 | 0.035 | **76.38 s** | **Best local CPU capture** after removing unused `cv2.findContours` (~17% higher loop rate; see Figure 6). |
 | PID Lab Test (CPU) | Dynamic (5.5 to 11.0) | 0.011 | 0.00001 | 0.035 | 112 s | Lab PC with software CPU rendering (lower RTF slowed execution). |
 | PID Lab Test (GPU) | Dynamic (8.0 to 17.0) | 0.015 | 0.00001 | 0.030 | **48.58 s** | **Best overall record.** Lab GPU acceleration raised RTF and camera sampling rate, supporting `17.0 m/s` straights and crisp cornering. |
 

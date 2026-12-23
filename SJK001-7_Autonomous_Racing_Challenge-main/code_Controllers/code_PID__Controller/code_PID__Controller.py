@@ -3,10 +3,10 @@
 import WebGUI
 import HAL
 import cv2
-# --- PD Controller Gains ---
+# --- PID Controller Gains ---
 kp = 0.011      # Proportional gain: determines steering responsiveness relative to error.
-kd = 0.035     # Derivative gain: provides damping to suppress oscillations.
-ki = 0.00001	     # Initial integral gain.
+kd = 0.035      # Derivative gain: provides damping to suppress oscillations.
+ki = 0.00001    # Integral gain: corrects steady-state drift in long curves.
 
 # Initialize variables outside the main loop
 i=0
@@ -18,11 +18,6 @@ while True:
     WebGUI.showImage(img)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     red_mask = cv2.inRange(hsv, (0,125,125), (30, 255, 255))
-
-    # Calculate image moments to determine the centroid of the line
-    # contours, hierarchy = cv2.findContours(red_mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
-
-    # M = cv2.moments(contours[0])
 
     # Calculate geometric moments of the binary mask to locate the center of mass
     M = cv2.moments(red_mask)
@@ -41,7 +36,7 @@ while True:
         integral = max(-1000, min(1000, integral))
         # Discrete derivative: rate of change of the error
         d_err = err - prev_err
-        # PD control law for angular velocity
+        # PID control law for angular velocity
         setV = max(5.5, 12 - 0.015 * abs(err))
         # speed_factor is used to adjust the intensity of the turn based on the speed.
         speed_factor = 5.0 / setV

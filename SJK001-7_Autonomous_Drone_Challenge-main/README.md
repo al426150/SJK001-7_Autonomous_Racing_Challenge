@@ -22,7 +22,7 @@ Launch the container (CPU-only):
 docker run --rm -it -p 6080-6090:6080-6090 -p 7163:7163 jderobot/robotics-backend:latest
 ```
 
-Alternatively, launch with hardware graphic acceleration enabled:
+Alternatively, launch with hardware graphics acceleration enabled:
 
 ```bash
 docker run --rm -it --device /dev/dri \
@@ -49,7 +49,7 @@ The goal of this practice is to implement the autonomous navigation and percepti
 
 ## Solution & Development Progression
 
-To solve the mission, the system combines four stages: **GPS-to-Local ENU conversion**, an **outward Archimedean spiral search**, **multi-angle OpenCV Haar Cascade face detection**, and **water-surface projection with deduplication**.
+To solve the mission, the system combines four stages: **GPS-to-local ENU conversion**, an **outward Archimedean spiral search**, **multi-angle OpenCV Haar Cascade face detection**, and **water-surface projection with deduplication**.
 
 Development progressed iteratively across five versions—first using JdeRobot's `HAL` abstraction to solve perception, deduplication, and flight speed, and then migrating directly to native **ROS 2 (`rclpy`) + Aerostack2** to remove wrapper overhead:
 

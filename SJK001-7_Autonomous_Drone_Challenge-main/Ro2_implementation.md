@@ -20,10 +20,10 @@ Instead of calling high-level `HAL` wrappers, the entire mission runs inside a s
 
 | Task | ROS 2 / Aerostack2 Interface | Message / Service Type | Role in Mission |
 | :--- | :--- | :--- | :--- |
-| **Read Drone Position** | `/drone/self_localization/pose` & `/tf` fallback | `PoseStamped` / `tf2_ros` | Reads local ENU coordinates `(cx, cy, cz)` and heading `yaw` at 30 Hz. |
-| **Monitor Velocity** | `/drone/self_localization/twist` | `geometry_msgs/msg/TwistStamped` | Monitors vertical velocity telemetry from the state estimator (`v2`). |
-| **Arm & Takeoff / Land** | `/drone/set_arming_state`, `/drone/set_offboard_mode`, `/drone/platform/state_machine_event` | `SetBool` / `SetPlatformStateMachineEvent` | Arms motors, enables offboard mode, and triggers `ARM`, `TAKE_OFF`, `TOOK_OFF`, `LAND`, and `LANDED`. |
-| **Switch Control Mode** | `/drone/controller/set_control_mode` | `SetControlMode` | Toggles Aerostack2 between `POSITION` mode (takeoff & landing) and `SPEED` mode (transit & spiral). |
+| **Read Drone Position** | `/drone/self_localization/pose` & `/tf` fallback | `geometry_msgs/msg/PoseStamped` / `tf2_ros` | Reads local ENU coordinates `(cx, cy, cz)` and heading `yaw` at 30 Hz. |
+| **Monitor Velocity** | `/drone/self_localization/twist` | `geometry_msgs/msg/TwistStamped` | Subscribes to vertical velocity telemetry (`vz_meas`) from the state estimator (`v2`). |
+| **Arm & Takeoff / Land** | `/drone/set_arming_state`, `/drone/set_offboard_mode`, `/drone/platform/state_machine_event` | `std_srvs/srv/SetBool` / `as2_msgs/srv/SetPlatformStateMachineEvent` | Arms motors, enables offboard mode, and triggers `ARM`, `TAKE_OFF`, `TOOK_OFF`, `LAND`, and `LANDED`. |
+| **Switch Control Mode** | `/drone/controller/set_control_mode` | `as2_msgs/srv/SetControlMode` | Toggles Aerostack2 between `POSITION` mode (takeoff & landing) and `SPEED` mode (transit & spiral). |
 | **Move by Position** | `/drone/motion_reference/pose` | `geometry_msgs/msg/PoseStamped` | Holds target coordinates during takeoff, boat alignment, and final touchdown. |
 | **Move by Velocity** | `/drone/motion_reference/twist` | `geometry_msgs/msg/TwistStamped` | Commands smooth ENU velocities during transit (`5.5 m/s`), spiral (`2.8 m/s`), and return (`2.8 m/s`). |
 | **Platform Status** | `/drone/platform/info` | `as2_msgs/msg/PlatformInfo` | Verifies arming, offboard state, active control mode, and flight state. |
@@ -57,11 +57,11 @@ The first native ROS 2 prototype ported the `HAL v3` mission logic onto Aerostac
 **Outcome & Issues Observed:**
 `v1` successfully located all **6/6 unique survivors** with zero duplicates in `05 min 12.28 s` simulated time (`14 min 44.30 s` wall-clock time at `31.85%` RTF). However, two clear weaknesses appeared:
 1. Relying solely on `TF2` lookups introduced higher localization latency and slower convergence during transit and alignment.
-2. Hardcoding `orientation.w = 1.0` in `publish_pose()` caused hover drift during `ALIGN_BOAT`, leading the drone to touch down in the water right beside the safety boat hull instead of on the green deck.
+2. Hardcoding `orientation.w = 1.0` in `publish_pose()` caused hover drift during `ALIGN_BOAT`, leading the drone to touch down in the water several meters away from the safety boat instead of on the green deck.
 
 ![ROS 2 v1 Execution](./assets/Ro2_v1.png)
 
-*Figure 1: `v1` (`Ro2_implementation.py`) mission completion locating all 6/6 survivors in `05:12.28` simulated time (`14:44.30` real time at `31.85%` RTF), touching down in the water just next to the safety boat.*
+*Figure 1: `v1` (`Ro2_implementation.py`) mission completion locating all 6/6 survivors in `05:12.28` simulated time (`14:44.30` real time at `31.85%` RTF), touching down in the water several meters away from the safety boat.*
 
 ---
 
@@ -74,7 +74,7 @@ To eliminate the touchdown offset and cut mission time, I refactored `v1` into `
 1. **Dual Localization Pipeline (`/drone/self_localization/pose` + `TF2` Fallback):** Subscribed directly to `/drone/self_localization/pose` and `/drone/self_localization/twist` as the primary low-latency pose source, while keeping a continuous four-pair `TF2` lookup (`read_tf_pose`) as an automatic fallback if the pose topic stops updating.
 2. **Exact Quaternion Yaw Alignment in `publish_pose()`:** Replaced hardcoded `orientation.w = 1.0` with exact quaternion components (`qz = sin(yaw / 2)`, `qw = cos(yaw / 2)`) alongside yaw extraction from incoming pose quaternions. Combined with lower-latency pose updates, this stopped hover oscillation during `ALIGN_BOAT` and cut total flight time nearly in half.
 3. **Modular Helpers & Explicit Aerostack2 Constants:** Replaced inline one-liners and magic numbers (`2, 1, 1` / `3, 2, 1`) with dedicated helper functions (`quaternion_to_yaw`, `rotate_img`, `dist_2d`, `compute_enu_twist`), clean service wrappers (`call_set_bool`, `call_sm_event`, `set_controller_mode`), and explicit `ControlMode` attributes.
-4. **Synchronized Console + ROS 2 Logging & Safeguards:** Added a unified `log()` method printing simultaneously to `stdout` (Unibotics web console) and `/rosout` across all mission milestones (`[INIT]`, `[NAV]`, `[SEARCH]`, `[DETECTION]`, `[RETURN]`, `[ALIGN]`, `[LAND]`) with 1.5 s periodic position updates, `try/except` image conversion guards, and a `TOOK_OFF` transition safeguard in `GO_TO_ZONE`.
+4. **Synchronized Console + ROS 2 Logging & Safeguards:** Added a unified `log()` method printing simultaneously to `stdout` (Unibotics web console) and `/rosout` across all mission milestones (`[INIT]`, `[NAV]`, `[SEARCH]`, `[DETECTION]`, `[RETURN]`, `[ALIGN]`, `[LAND]`) with 1.5 s periodic position updates, a `try/except` image conversion guard on incoming ventral frames, and a `TOOK_OFF` transition safeguard in `GO_TO_ZONE`.
 
 > **Note on Code Length (~540 lines):** Although `Ro2_implementation_v2.py` is roughly twice as long as `v1` (258 lines) and `HAL v3` (263 lines), the underlying search and vision logic is the same. The extra length comes from managing all Aerostack2 topics, async services, `TF2`, and `CvBridge` directly without `HAL` inside a single self-contained Unibotics script, while prioritizing readability and maintainability through dedicated helper functions, dual-localization fallback, explicit constants, and structured logging.
 
@@ -99,6 +99,6 @@ To eliminate the touchdown offset and cut mission time, I refactored `v1` into `
 | **Survivors Detected** | `6 / 6` (zero duplicates) | `6 / 6` (zero duplicates) |
 | **Simulated Flight Time** | `05 min 12.28 s` (`78,070` iterations) | **`02 min 35.44 s`** (`38,859` iterations) |
 | **Wall-Clock Time** | `14 min 44.30 s` (@ `31.85%` RTF) | **`07 min 40.51 s`** (@ `31.31%` RTF) |
-| **Touchdown Precision** | Lands in water beside the boat hull | Lands centered on the boat's green deck |
+| **Touchdown Precision** | Lands in water several meters away from the boat | Lands centered on the boat's green deck |
 
 > **Comparison with HAL Implementation:** Compared against the fastest HAL solution (`HAL_implementation_high_speed.py`, ~10 min wall-clock / ~3.3 min simulated time at 32–34% RTF), communicating directly with Aerostack2 in ROS 2 `v2` reduced execution time further to **7 min 40.51 s wall-clock (2 min 35.44 s simulated time)** even at a slightly lower RTF (`31.31%`), eliminating wrapper overhead while maintaining centered deck landings.
