@@ -181,8 +181,8 @@ A **Proportional-Integral-Derivative (PID) controller** adds an integral term (`
 
 Recorded demonstrations of the best CPU configuration for each controller architecture on my personal laptop (~30% RTF):
 
-- **Proportional (P) Controller (Best Lap CPU configuration):** [Watch Video Here]([https://drive.google.com/file/d/1gb6rf0lg5fscB20teDClB2RMUlYdOXaF/view?usp=sharing](https://drive.google.com/file/d/1AlUUDvM080v4gi-U0SVsVLhqMkj6jABR/view?usp=sharing))
-- **Proportional-Derivative (PD) Controller (Best Lap CPU configuration):** [Watch Video Here]([https://drive.google.com/file/d/1qXxmF-Fxeka_33j-yTF0rdP9CEX1lF0W/view?usp=sharing](https://drive.google.com/file/d/1npCaqJqPar53ViuK1CNYDrIjiDN_NawP/view?usp=sharing))
+- **Proportional (P) Controller (Best Lap CPU configuration):** [Watch Video Here](https://drive.google.com/file/d/1AlUUDvM080v4gi-U0SVsVLhqMkj6jABR/view?usp=sharing)
+- **Proportional-Derivative (PD) Controller (Best Lap CPU configuration):** [Watch Video Here](https://drive.google.com/file/d/1npCaqJqPar53ViuK1CNYDrIjiDN_NawP/view)
 - **Proportional-Integral-Derivative (PID) Controller (Best Lap CPU configuration):** [Watch Video Here](https://drive.google.com/file/d/1FkxirTCWsVGe75fIKPMzkMek2ua3UQAS/view?usp=sharing)
 
 > **Note:** Because CPU execution runs around ~30% RTF, wall-clock lap durations are roughly 3× longer than simulated time, and runs captured on video can be slightly slower than benchmark runs due to the additional CPU overhead of screen recording.
