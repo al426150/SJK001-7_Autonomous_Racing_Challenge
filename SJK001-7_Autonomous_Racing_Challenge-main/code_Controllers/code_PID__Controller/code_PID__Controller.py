@@ -42,7 +42,7 @@ while True:
         # Discrete derivative: rate of change of the error
         d_err = err - prev_err
         # PD control law for angular velocity
-        setV = max(5.5, 11 - 0.015 * abs(err))
+        setV = max(5.5, 12 - 0.015 * abs(err))
         # speed_factor is used to adjust the intensity of the turn based on the speed.
         speed_factor = 5.0 / setV
         setW = (kp * err + ki * integral + kd * d_err) * speed_factor
