@@ -76,6 +76,8 @@ To eliminate the touchdown offset and cut mission time, I refactored `v1` into `
 3. **Modular Helpers & Explicit Aerostack2 Constants:** Replaced inline one-liners and magic numbers (`2, 1, 1` / `3, 2, 1`) with dedicated helper functions (`quaternion_to_yaw`, `rotate_img`, `dist_2d`, `compute_enu_twist`), clean service wrappers (`call_set_bool`, `call_sm_event`, `set_controller_mode`), and explicit `ControlMode` attributes.
 4. **Synchronized Console + ROS 2 Logging & Safeguards:** Added a unified `log()` method printing simultaneously to `stdout` (Unibotics web console) and `/rosout` across all mission milestones (`[INIT]`, `[NAV]`, `[SEARCH]`, `[DETECTION]`, `[RETURN]`, `[ALIGN]`, `[LAND]`) with 1.5 s periodic position updates, `try/except` image conversion guards, and a `TOOK_OFF` transition safeguard in `GO_TO_ZONE`.
 
+> **Note on Code Length (~540 lines):** Although `Ro2_implementation_v2.py` is roughly twice as long as `v1` (258 lines) and `HAL v3` (263 lines), the underlying search and vision logic is the same. The extra length comes from managing all Aerostack2 topics, async services, `TF2`, and `CvBridge` directly without `HAL` inside a single self-contained Unibotics script, while prioritizing readability and maintainability through dedicated helper functions, dual-localization fallback, explicit constants, and structured logging.
+
 **Outcome:** `v2` located all **6/6 unique survivors** in **`02 min 35.44 s` simulated time** (**`07 min 40.51 s` wall-clock time** at `31.31%` RTF) and landed squarely on the center of the safety boat's green landing pad.
 
 ![ROS 2 v2 Face Detection in Flight](./assets/Ro2_v2_detection.jpg)
