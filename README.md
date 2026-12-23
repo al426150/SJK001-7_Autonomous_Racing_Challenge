@@ -14,6 +14,6 @@ This repository contains the complete solutions, experimental benchmarks, and te
 ```text
 .
 ├── SJK001-7_Autonomous_Racing_Challenge-main/   # Project 1: Visual Follow Line documentation, metrics & media
-├── SJK001-7_Autonomous_Drone_Challenge-main/    # Project 2: Rescue People (HAL & direct ROS 2 / Aerostack2)
+├── SJK001-7_Autonomous_Drone_Challenge-main/    # Project 2: Rescue People (HAL & direct ROS 2 / Aerostack2), metrics & media
 └── README.md                                    # Repository overview
 ```
