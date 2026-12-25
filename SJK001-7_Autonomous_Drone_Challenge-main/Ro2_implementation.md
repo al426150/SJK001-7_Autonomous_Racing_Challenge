@@ -57,7 +57,7 @@ The first native ROS 2 prototype ported the `HAL v3` mission logic onto Aerostac
 **Outcome & Issues Observed:**
 `v1` successfully located all **6/6 unique survivors** with zero duplicates in `05 min 12.28 s` simulated time (`14 min 44.30 s` wall-clock time at `31.85%` RTF). However, two clear weaknesses appeared:
 1. Relying solely on `TF2` lookups introduced higher localization latency and slower convergence during transit and alignment.
-2. Hardcoding `orientation.w = 1.0` in `publish_pose()` caused hover drift during `ALIGN_BOAT`, leading the drone to touch down in the water several meters away from the safety boat instead of on the green deck.
+2. Hardcoding `orientation.w = 1.0` in `_send_pose()` caused hover drift during `ALIGN_BOAT`, leading the drone to touch down in the water several meters away from the safety boat instead of on the green deck.
 
 ![ROS 2 v1 Execution](./assets/Ro2_v1.png)
 

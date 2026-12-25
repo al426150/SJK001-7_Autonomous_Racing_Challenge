@@ -58,7 +58,7 @@ Development progressed iteratively across five versions—first using JdeRobot's
 | **HAL `v1`** | [`code_ver_repeatedFaces.py`](./code_Drone/code_ver_repeatedFaces/code_ver_repeatedFaces.py) | ≥ 5/6 *(duplicates)* | — | — | Baseline position control; logged drone center (`2.5 m`), causing duplicate face counts. |
 | **HAL `v2`** | [`HAL_implementation_slow_speed.py`](./code_Drone/HAL_implementation_slow_speed/HAL_implementation_slow_speed.py) | **6 / 6** | `~8.9 min` | `~27 min` | Added pixel-to-water projection, 84% frame filter, and tighter `2.2 m` spiral; eliminated duplicates. |
 | **HAL `v3`** | [`HAL_implementation_high_speed.py`](./code_Drone/HAL_implementation_high_speed/HAL_implementation_high_speed.py) | **6 / 6** | `~3.3 min` | `~10 min` | Switched to hybrid velocity control (`set_cmd_vel`), lookahead spiral, and `ALIGN_BOAT` landing (~2.7× faster). |
-| **ROS 2 `v1`** | [`Ro2_implementation.py`](./code_Drone/Ro2_implementation/Ro2_implementation.py) | **6 / 6** | `05:12.28` | `14:44.30` | First direct ROS 2 + Aerostack2 prototype (`TF2`-only localization); landed slightly beside the boat. |
+| **ROS 2 `v1`** | [`Ro2_implementation.py`](./code_Drone/Ro2_implementation/Ro2_implementation.py) | **6 / 6** | `05:12.28` | `14:44.30` | First direct ROS 2 + Aerostack2 prototype (`TF2`-only localization); landed in the water several meters away from the boat. |
 | **ROS 2 `v2`** | [`Ro2_implementation_v2.py`](./code_Drone/Ro2_implementation_v2/Ro2_implementation_v2.py) | **6 / 6** | **`02:35.44`** | **`07:40.51`** | Added `/drone/self_localization/pose` + `TF2` fallback, full yaw quaternion alignment, and unified logging; fastest run and centered deck landing. |
 
 ### Documentation Structure
